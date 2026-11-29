@@ -6,6 +6,11 @@
 
 规则的顺序有意义：一条消息里同时出现「建个待办」和「这个客户」时，
 应按创建任务处理，所以 ``create_task`` 排在最前面。
+
+关键词支持 ``建+提醒`` 这种**共现写法**：``+`` 两侧都要出现才算命中。
+纯子串写法在中间插词时会失效——「建个**续保**提醒」不含「建个提醒」，
+但含「建」也含「提醒」，共现写法能命中；反过来「张伟的续保提醒在哪」
+只有「提醒」没有「建」，不会被写意图抓走。
 """
 
 from __future__ import annotations
@@ -18,10 +23,28 @@ from app.core.errors import ValidationError
 INTENT_KEYWORDS: dict[Intent, tuple[str, ...]] = {
     # 「不用提醒我了」里含「提醒我」，所以删除类必须排在创建前面
     Intent.DELETE_TASK: ("删了", "删掉", "删除", "撤销", "取消待办", "不用提醒"),
-    Intent.CREATE_TASK: ("建个待办", "创建任务", "提醒我", "安排一下", "记一下"),
+    Intent.CREATE_TASK: (
+        "建个待办",
+        "创建任务",
+        "提醒我",
+        "安排一下",
+        "记一下",
+        "建+提醒",
+        "加+提醒",
+        "建+待办",
+        "建+任务",
+    ),
     Intent.ASK_CUSTOMER: ("客户", "线索", "什么阶段", "到期", "保单", "资产", "跟进到哪"),
     Intent.ASK_KNOWLEDGE: ("条款", "理赔", "怎么算", "知识", "流程", "话术", "什么意思"),
 }
+
+
+def _match(keyword: str, text: str) -> bool:
+    """``a+b`` 表示 a、b 都要出现；不含 ``+`` 时就是普通子串匹配。"""
+
+    if "+" in keyword:
+        return all(part in text for part in keyword.split("+") if part)
+    return keyword in text
 
 
 def classify_intent(
@@ -43,6 +66,6 @@ def classify_intent(
 
     table = intents if intents is not None else INTENT_KEYWORDS
     for name, keywords in table.items():
-        if any(keyword in normalized for keyword in keywords):
+        if any(_match(keyword, normalized) for keyword in keywords):
             return Intent(name)
     return Intent.CHITCHAT

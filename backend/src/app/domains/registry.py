@@ -133,6 +133,13 @@ def _build_intents(domain: str, raw: Mapping[str, Any]) -> dict[str, tuple[str, 
                 f"domain {domain} 的意图 {intent_name} 没有任何有效关键词",
                 details={"domain": domain, "intent": intent_name},
             )
+        # 共现写法 ``建+提醒``：两侧不能有一侧是空的，否则等于整条永不命中
+        for keyword in cleaned:
+            if "+" in keyword and not all(part.strip() for part in keyword.split("+")):
+                raise ValidationError(
+                    f"domain {domain} 的意图 {intent_name} 关键词 {keyword} 的共现写法有空项",
+                    details={"domain": domain, "intent": intent_name, "keyword": keyword},
+                )
         result[intent_name] = cleaned
     if not result:
         raise ValidationError(

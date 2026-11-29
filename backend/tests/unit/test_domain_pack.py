@@ -163,6 +163,25 @@ def test_default_table_still_used_when_no_pack_given() -> None:
     assert classify_intent("帮我看下客户张总现在什么阶段") is Intent.ASK_CUSTOMER
 
 
+def test_cooccurrence_keyword_survives_word_in_between() -> None:
+    """「建个续保提醒」中间插了两个字：整串匹配会漏，共现写法要接住。"""
+
+    pack = load_domain("insurance")
+
+    assert classify_intent("给他建个续保提醒，下周三", pack.intents) is Intent.CREATE_TASK
+    # 反向不能误抓：这句只有「提醒」没有「建」，是读问题而不是写指令
+    assert classify_intent("张伟的续保提醒在哪", pack.intents) is not Intent.CREATE_TASK
+
+
+def test_cooccurrence_keyword_with_empty_part_fails_at_load(tmp_path: Path) -> None:
+    _write_pack(tmp_path, "intents:\n  create_task:\n    - 建+\n")
+
+    with pytest.raises(ValidationError) as exc_info:
+        load_domain("motor", root=tmp_path)
+
+    assert exc_info.value.details["keyword"] == "建+"
+
+
 def test_pack_declares_entry_template() -> None:
     pack = load_domain("insurance")
 
