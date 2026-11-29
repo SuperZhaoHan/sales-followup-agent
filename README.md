@@ -30,6 +30,7 @@
 | 对话流水 `messages`：原文 + 证据（模型/token/费用/召回 id/引用率），读写共用 `thread_id` | 已实现 | `benchmarks/2026-11-29-messages/` |
 | 操作审计 `actions`：一次写操作一行，幂等键 + 部分唯一索引 | 已实现 | `benchmarks/2026-11-28-idempotent-replay/` |
 | 状态持久化：`InMemorySaver` / `AsyncPostgresSaver` 可切换 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
+| 一次任务一条轨迹：`runs` 表按 `trace_id` 串起每个节点，记增量 token / 耗时 / 工具 | 已实现 | `tests/integration/test_runs.py` |
 | 业务库双后端：SQLite（默认）/ Postgres（可选），同一套 store 接口，契约用例两边都跑 | 已实现 | `tests/integration/test_store_contract.py` |
 | 风控链：限流 / 配额 / 预算 / 注入检测 / 模型白名单 / 熔断 | 已实现 | — |
 | 观测：首字延迟、token、费用、往返耗时写日志与指标 | 已实现 | — |

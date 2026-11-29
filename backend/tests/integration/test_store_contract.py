@@ -125,3 +125,30 @@ def test_message_seq_is_continuous_and_meta_roundtrips(store: CustomerStore) -> 
     assert [message.role for message in messages] == ["user", "assistant", "user"]
     assert messages[1].meta == {"index": 1, "traceable": True}
     assert {message.tenant_id for message in messages} == {"acme"}
+
+
+def test_run_rows_are_ordered_and_scoped_by_trace(store: CustomerStore) -> None:
+    """轨迹行：同一 trace 只回自己的节点、顺序稳定、租户跟着行、增量可求和。"""
+
+    trace = f"tr-{uuid.uuid4().hex[:8]}"
+    other = f"tr-{uuid.uuid4().hex[:8]}"
+    for index, node in enumerate(["classify_intent", "retrieve_knowledge", "answer"]):
+        store.record_run(
+            trace_id=trace,
+            thread_id="contract-thread",
+            node=node,
+            tool="knowledge_search" if node == "retrieve_knowledge" else None,
+            tokens=10 * index,
+            cost_usd=0.001 * index,
+            duration_ms=1.5 * index,
+            tenant_id="acme",
+        )
+    store.record_run(trace_id=other, thread_id="contract-thread", node="answer")
+
+    runs = store.runs_for(trace)
+    assert [run.node for run in runs] == ["classify_intent", "retrieve_knowledge", "answer"]
+    assert sum(run.tokens for run in runs) == 30
+    assert runs[1].cost_usd == pytest.approx(0.001)
+    assert runs[1].duration_ms == pytest.approx(1.5)
+    assert {run.tenant_id for run in runs} == {"acme"}
+    assert len(store.runs_for(other)) == 1, "别的轨迹的行不能串进来"
