@@ -12,6 +12,7 @@ from typing import Any
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.graph import GraphDeps, build_graph, resume, thread_config
+from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.state import TaskStage
 
 TASK_QUERY = "帮我看看张伟现在什么阶段，续保的犹豫期怎么算"
@@ -24,6 +25,7 @@ class RecordingDeps:
     def __init__(self) -> None:
         self.customer_calls: list[str] = []
         self.knowledge_calls: list[str] = []
+        self.answer_calls: list[tuple[str, bool]] = []
         self.commits: list[Mapping[str, str]] = []
 
     async def lookup_customer(self, name: str) -> str:
@@ -38,11 +40,26 @@ class RecordingDeps:
         self.commits.append(dict(payload))
         return f"task-{len(self.commits)}"
 
+    async def answer_question(
+        self, question: str, *, use_knowledge: bool, subject: object
+    ) -> KnowledgeAnswer:
+        self.answer_calls.append((question, use_knowledge))
+        return KnowledgeAnswer(
+            text=f"答复：{question}",
+            hits=(),
+            citations=(),
+            traceable=None,
+            refused=False,
+            llm_called=False,
+            dropped_labels=(),
+        )
+
     def deps(self) -> GraphDeps:
         return GraphDeps(
             lookup_customer=self.lookup_customer,
             retrieve_knowledge=self.retrieve_knowledge,
             commit_task=self.commit_task,
+            answer_question=self.answer_question,
         )
 
 
@@ -60,7 +77,7 @@ async def test_same_input_twice_same_node_sequence() -> None:
     a = await first.ainvoke(state, thread_config("t-a"))
     b = await second.ainvoke(state, thread_config("t-b"))
 
-    expected = ["classify_intent", "fetch_customer", "retrieve_knowledge", "draft_advice"]
+    expected = ["classify_intent", "fetch_customer", "retrieve_knowledge", "answer"]
     assert a["trace"] == expected
     assert b["trace"] == expected
 
@@ -120,9 +137,10 @@ async def test_chitchat_skips_every_lookup() -> None:
 
     result = await graph.ainvoke({"task": "你好"}, thread_config("t-chat"))
 
-    assert result["trace"] == ["classify_intent"]
+    assert result["trace"] == ["classify_intent", "answer"]
     assert recorder.customer_calls == []
     assert recorder.knowledge_calls == []
+    assert recorder.answer_calls == [("你好", False)], "闲聊不检索，但要有答复"
 
 
 async def test_no_customer_name_skips_fetch() -> None:
@@ -133,6 +151,6 @@ async def test_no_customer_name_skips_fetch() -> None:
 
     result = await graph.ainvoke({"task": TASK_QUERY}, thread_config("t-no-name"))
 
-    assert result["trace"] == ["classify_intent", "retrieve_knowledge", "draft_advice"]
+    assert result["trace"] == ["classify_intent", "retrieve_knowledge", "answer"]
     assert recorder.customer_calls == []
     assert recorder.knowledge_calls == [TASK_QUERY]

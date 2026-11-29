@@ -47,14 +47,15 @@ def test_confirm_with_same_thread_id_writes_the_task(client: TestClient) -> None
     assert body["task_id"].startswith("tk-")
 
 
-def test_read_question_never_asks_for_confirm(client: TestClient) -> None:
-    """读路径连图都不进：不弹框、不占 thread_id。"""
+def test_read_question_answers_without_confirm(client: TestClient) -> None:
+    """读走的是同一个循环，但不该弹框；thread_id 照给，便于把后续追问接上去。"""
 
     data = _ask(client, "免赔额是什么意思")
 
     assert data["status"] == "answered"
     assert data["confirm_question"] is None
-    assert data["thread_id"] is None
+    assert data["thread_id"], "读也要有会话钥匙，否则下一句接不上"
+    assert data["retrieved"] is not None, "知识类必须真的检索过"
 
 
 def test_delete_after_create_goes_through_same_entry(client: TestClient) -> None:

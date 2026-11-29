@@ -15,9 +15,12 @@ import structlog
 
 from app.agent.confirm import ConfirmOutcome, confirm_task
 from app.agent.graph import GraphDeps, build_graph, thread_config
+from app.agent.knowledge_answer import answer_plain, answer_with_knowledge
 from app.agent.persistence import open_checkpointer
 from app.agent.tasks import make_committer
+from app.llm.gateway import LLMGateway
 from app.retrieval.retriever import Retriever
+from app.risk.models import RiskSubject
 from app.store.sqlite_store import CustomerStore
 
 logger = structlog.get_logger(__name__)
@@ -45,6 +48,26 @@ class StartOutcome:
     intent: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class AskOutcome:
+    """读路径的产出。与 ``StartOutcome`` 分开：一个是「答完」，一个是「等到人」。"""
+
+    status: str
+    thread_id: str
+    text: str
+    # None = 这一轮根本没检索（闲聊）；() = 检索了但一条没召回
+    retrieved: tuple[dict[str, Any], ...] | None = None
+    traceable: float | None = None
+    refused: bool = False
+    llm_called: bool = False
+    model: str = ""
+    provider: str = "internal"
+    stop_reason: str = ""
+    usage_input: int = 0
+    usage_output: int = 0
+    usage_cost: float = 0.0
+
+
 @dataclass(slots=True)
 class AgentRuntime:
     """接口层只碰这几样：``start``、``confirm``、``ttl_seconds``、``saver_kind``。"""
@@ -56,7 +79,11 @@ class AgentRuntime:
     _closer: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
 
     async def start(
-        self, thread_id: str, task: str, customer_name: str | None = None
+        self,
+        thread_id: str,
+        task: str,
+        customer_name: str | None = None,
+        subject: RiskSubject | None = None,
     ) -> StartOutcome:
         """从起点跑一次图。**这是内部方法，不对外开路由**。
 
@@ -66,7 +93,7 @@ class AgentRuntime:
         payload: dict[str, Any] = {"task": task}
         if customer_name:
             payload["customer_name"] = customer_name
-        result = await self.graph.ainvoke(payload, thread_config(thread_id))
+        result = await self.graph.ainvoke(payload, thread_config(thread_id, subject))
         # 暂停信息只在 snapshot 上：values 里不会有 await_confirm 还没 return 的字段
         snapshot = await self.graph.aget_state(thread_config(thread_id))
         if snapshot.interrupts:
@@ -87,6 +114,34 @@ class AgentRuntime:
             task_id=values.get("task_id"),
             stage=values.get("stage"),
             intent=values.get("intent"),
+        )
+
+    async def ask(
+        self, thread_id: str, question: str, subject: RiskSubject | None = None
+    ) -> AskOutcome:
+        """读路径的唯一入口：跑图到 END，把答案原样交回去。
+
+        读请求也会写一条 checkpoint（这是「一个循环」的代价），换来的是：
+        读和写共用一条轨迹、同一份 thread_id、同一套留痕。
+        """
+        result = await self.graph.ainvoke({"task": question}, thread_config(thread_id, subject))
+        values = dict(result or {})
+        return AskOutcome(
+            status="completed",
+            thread_id=thread_id,
+            text=str(values.get("answer", "")),
+            retrieved=(
+                tuple(values.get("retrieved") or ()) if values.get("retrieval_ran", False) else None
+            ),
+            traceable=values.get("traceable"),
+            refused=bool(values.get("refused", False)),
+            llm_called=bool(values.get("llm_called", False)),
+            model=str(values.get("model", "")),
+            provider=str(values.get("provider", "internal")),
+            stop_reason=str(values.get("stop_reason", "")),
+            usage_input=int(values.get("usage_input", 0)),
+            usage_output=int(values.get("usage_output", 0)),
+            usage_cost=float(values.get("usage_cost", 0.0)),
         )
 
     async def confirm(self, thread_id: str, approved: bool) -> ConfirmOutcome:
@@ -115,8 +170,11 @@ async def build_agent_runtime(
     *,
     store: CustomerStore,
     retriever: Retriever,
+    gateway: LLMGateway,
     checkpoint_dsn: str | None,
     ttl_seconds: int,
+    model: str,
+    max_tokens: int,
     min_score: float = 0.0,
     intents: dict[str, tuple[str, ...]] | None = None,
 ) -> AgentRuntime:
@@ -155,6 +213,27 @@ async def build_agent_runtime(
             f"[K{index}] {hit.chunk.title}：{hit.chunk.text}" for index, hit in enumerate(hits, 1)
         )
 
+    async def answer_question(question: str, *, use_knowledge: bool, subject: RiskSubject) -> Any:
+        """读路径的全部业务决定都在这里：查不查、查不到说什么、引用怎么校验。"""
+        if not use_knowledge:
+            return await answer_plain(
+                question=question,
+                gateway=gateway,
+                subject=subject,
+                model=model,
+                max_tokens=max_tokens,
+            )
+        return await answer_with_knowledge(
+            question=question,
+            retriever=retriever,
+            gateway=gateway,
+            subject=subject,
+            model=model,
+            max_tokens=max_tokens,
+            min_score=min_score,
+            tenant_id=subject.tenant_id or "default",
+        )
+
     async def find_task(customer_name: str) -> str | None:
         task = await asyncio.to_thread(store.find_open_task, customer_name)
         return task.id if task is not None else None
@@ -171,6 +250,7 @@ async def build_agent_runtime(
         commit_task=make_committer(store),
         find_task=find_task,
         delete_task=delete_task,
+        answer_question=answer_question,
         intents=intents,
     )
     return AgentRuntime(

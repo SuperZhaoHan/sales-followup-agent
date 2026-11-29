@@ -64,6 +64,44 @@ class KnowledgeAnswer:
     response: LLMResponse | None = None
 
 
+PLAIN_SYSTEM = "你是保险坐席的助手。只回答用户问的事，不要编数字；不知道就直说不知道。"
+
+
+async def answer_plain(
+    *,
+    question: str,
+    gateway: Completer,
+    subject: RiskSubject,
+    model: str,
+    max_tokens: int,
+    temperature: float | None = None,
+    system: str | None = None,
+) -> KnowledgeAnswer:
+    """不检索的直答：闲聊与「问能力边界」这类问题用它。
+
+    它和 ``answer_with_knowledge`` 返回同一个类型：图里只认一种产出，
+    否则「有没有检索」会变成两种返回形状，下游要写两套分支。
+    """
+    request = LLMRequest(
+        messages=(LLMMessage(role="user", content=question),),
+        model=model,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        system=system or PLAIN_SYSTEM,
+    )
+    response = await gateway.complete(request, subject)
+    return KnowledgeAnswer(
+        text=response.text,
+        hits=(),
+        citations=(),
+        traceable=None,
+        refused=False,
+        llm_called=True,
+        dropped_labels=(),
+        response=response,
+    )
+
+
 def render_knowledge_block(hits: tuple[Hit, ...]) -> str:
     """把召回片段渲染成编号资料块。编号顺序 = ``build_catalog`` 的顺序，必须一致。"""
     lines = ["【资料】"]

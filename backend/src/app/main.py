@@ -24,7 +24,7 @@ from app.observability.tracing import setup_tracing
 from app.retrieval.factory import build_embedder_from_settings, build_vector_store
 from app.risk.engine import build_risk_engine
 from app.security.secrets.factory import build_secret_resolver, validate_required_secrets
-from app.tools.bootstrap import bootstrap_domain
+from app.tools.bootstrap import bootstrap_domain, min_score_from
 
 logger = structlog.get_logger(__name__)
 
@@ -59,9 +59,12 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
         agent = await build_agent_runtime(
             store=boot.store,
             retriever=boot.retriever,
+            gateway=llm,
             checkpoint_dsn=settings.agent.checkpoint_dsn,
             ttl_seconds=settings.agent.confirm_ttl_seconds,
-            min_score=settings.retrieval.min_score or 0.0,
+            model=settings.llm.model,
+            max_tokens=settings.llm.max_tokens,
+            min_score=min_score_from(domain, settings.retrieval.min_score),
             intents=dict(domain.intents),
         )
 

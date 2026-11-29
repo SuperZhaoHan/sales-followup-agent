@@ -11,8 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from app.agent.customer_match import extract_customer_name
 from app.agent.intent import classify_intent
-from app.agent.knowledge_answer import KnowledgeAnswer, answer_with_knowledge
-from app.agent.runtime import AgentRuntime, StartOutcome
+from app.agent.runtime import AgentRuntime, AskOutcome, StartOutcome
 from app.agent.state import Intent
 from app.api.deps import (
     get_agent_runtime,
@@ -32,13 +31,12 @@ from app.api.v1.schemas import (
 from app.core.config import AppConfig
 from app.core.errors import AppError, InternalError
 from app.domains.registry import DomainPack
-from app.llm.base import LLMMessage, LLMRequest, LLMUsage
+from app.llm.base import LLMMessage, LLMRequest
 from app.llm.gateway import LLMGateway
 from app.llm.prompts import PromptTemplate, get_template
 from app.retrieval.retriever import Retriever
 from app.risk.models import RiskSubject
 from app.store.sqlite_store import CustomerStore
-from app.tools.bootstrap import min_score_from
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -96,38 +94,40 @@ def _last_user_text(payload: ChatRequest) -> str:
     return payload.messages[-1].content
 
 
-def _knowledge_envelope(
-    answer: KnowledgeAnswer, settings: AppConfig, latency_ms: float
-) -> ChatEnvelope:
-    """把「带资料的回答」翻译成对外结构。拒答与正常回答共用一条返回形状。"""
-    response = answer.response
-    usage = response.usage if response else LLMUsage()
+def _answer_envelope(outcome: AskOutcome, settings: AppConfig, latency_ms: float) -> ChatEnvelope:
+    """把「循环跑完」的结果翻译成对外结构。拒答与正常回答共用一条返回形状。"""
     return ChatEnvelope(
         data=ChatResponse(
-            text=answer.text,
+            text=outcome.text,
             # 没调模型时没有 provider 可报，用 internal 表示「这个回答是本地决定的」
-            model=response.model if response else settings.llm.model,
-            provider=response.provider if response else "internal",
+            model=outcome.model or settings.llm.model,
+            provider=outcome.provider,
             usage=UsageResponse(
-                input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens,
-                total_tokens=usage.total_tokens,
-                cost_usd=usage.cost_usd,
+                input_tokens=outcome.usage_input,
+                output_tokens=outcome.usage_output,
+                total_tokens=outcome.usage_input + outcome.usage_output,
+                cost_usd=outcome.usage_cost,
             ),
-            stop_reason=response.stop_reason if response else "refused",
+            stop_reason=outcome.stop_reason or "end_turn",
             latency_ms=latency_ms,
-            retrieved=[
-                RetrievedChunk(
-                    label=f"K{index}",
-                    chunk_id=hit.chunk.id,
-                    title=hit.chunk.title,
-                    score=round(hit.score, 4),
-                )
-                for index, hit in enumerate(answer.hits, start=1)
-            ],
-            traceable=answer.traceable,
-            refused=answer.refused,
-            llm_called=answer.llm_called,
+            retrieved=(
+                [
+                    RetrievedChunk(
+                        label=str(chunk.get("label", "")),
+                        chunk_id=str(chunk.get("chunk_id", "")),
+                        title=str(chunk.get("title", "")),
+                        score=float(chunk.get("score", 0.0)),
+                    )
+                    for chunk in outcome.retrieved
+                ]
+                if outcome.retrieved is not None
+                else None
+            ),
+            traceable=outcome.traceable,
+            refused=outcome.refused,
+            llm_called=outcome.llm_called,
+            status="answered",
+            thread_id=outcome.thread_id,
         )
     )
 
@@ -177,27 +177,19 @@ async def chat(
         if intent in WRITE_INTENTS:
             customer_name = extract_customer_name(question, store.list_contact_names())
             thread_id = payload.thread_id or f"chat-{uuid4().hex}"
-            outcome = await runtime.start(thread_id, question, customer_name)
+            outcome = await runtime.start(
+                thread_id, question, customer_name, _subject(payload, request)
+            )
             return _write_envelope(
                 outcome, settings, round((time.perf_counter() - started) * 1000, 2)
             )
 
-        # ② 只读知识 → 检索 + 带引用作答（不弹确认，读不该打扰人）
-        if intent is Intent.ASK_KNOWLEDGE:
-            answer = await answer_with_knowledge(
-                question=question,
-                retriever=retriever,
-                gateway=gateway,
-                subject=_subject(payload, request),
-                model=payload.model or settings.llm.model,
-                max_tokens=payload.max_tokens or settings.llm.max_tokens,
-                temperature=payload.temperature,
-                min_score=min_score_from(domain, settings.retrieval.min_score),
-                tenant_id=payload.tenant_id or "default",
-            )
-            return _knowledge_envelope(
-                answer, settings, round((time.perf_counter() - started) * 1000, 2)
-            )
+        # ② 其余全部走同一个循环：读不弹确认，写才停
+        thread_id = payload.thread_id or f"chat-{uuid4().hex}"
+        answered = await runtime.ask(thread_id, question, _subject(payload, request))
+        return _answer_envelope(
+            answered, settings, round((time.perf_counter() - started) * 1000, 2)
+        )
 
     response = await gateway.complete(
         _build_request(payload, settings, template),
@@ -242,7 +234,9 @@ async def chat_stream(
         if classify_intent(question, domain.intents) in WRITE_INTENTS:
             customer_name = extract_customer_name(question, store.list_contact_names())
             thread_id = payload.thread_id or f"chat-{uuid4().hex}"
-            outcome = await runtime.start(thread_id, question, customer_name)
+            outcome = await runtime.start(
+                thread_id, question, customer_name, _subject(payload, request)
+            )
 
             async def confirm_stream() -> AsyncIterator[str]:
                 yield (
@@ -271,8 +265,39 @@ async def chat_stream(
     subject = _subject(payload, request)
     template_fingerprint = template.fingerprint() if template else None
 
+    # 读分支也走同一个循环；真逐字流式要 answer 节点支持 stream，这一步先给整段
+    asked = (
+        await runtime.ask(
+            payload.thread_id or f"chat-{uuid4().hex}", _last_user_text(payload), subject
+        )
+        if template is None
+        else None
+    )
+
     async def event_stream() -> AsyncIterator[str]:
         started = time.perf_counter()
+        if asked is not None:
+            yield ("data: " + json.dumps({"delta": asked.text}, ensure_ascii=False) + "\n\n")
+            yield (
+                "data: "
+                + json.dumps(
+                    {
+                        "done": True,
+                        "usage": {
+                            "input_tokens": asked.usage_input,
+                            "output_tokens": asked.usage_output,
+                            "total_tokens": asked.usage_input + asked.usage_output,
+                            "cost_usd": asked.usage_cost,
+                        },
+                        "latency_ms": round((time.perf_counter() - started) * 1000, 2),
+                        "thread_id": asked.thread_id,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n\n"
+            )
+            yield "data: [DONE]\n\n"
+            return
         try:
             async for chunk in gateway.stream(llm_request, subject):
                 if chunk.delta:

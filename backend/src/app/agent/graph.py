@@ -27,8 +27,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from app.agent.intent import classify_intent
+from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.state import Intent, TaskStage
 from app.core.errors import BusinessRuleError, InternalError
+from app.llm.base import LLMUsage
+from app.risk.models import RiskSubject
 
 
 # [TUTOR-WHY] trace 用 Annotated + operator.add 声明成「累加字段」：
@@ -51,6 +54,19 @@ class GraphState(TypedDict, total=False):
     target_task_id: str
     confirmed: bool
     task_id: str
+    # 读路径的产出：故意只放基本类型，dataclass 进 state 会在存档时炸
+    answer: str
+    retrieval_ran: bool
+    retrieved: list[dict[str, Any]]
+    traceable: float | None
+    refused: bool
+    llm_called: bool
+    model: str
+    provider: str
+    stop_reason: str
+    usage_input: int
+    usage_output: int
+    usage_cost: float
     trace: Annotated[list[str], operator.add]
 
 
@@ -69,6 +85,8 @@ class GraphDeps:
     # 走到删除路径时直接报 InternalError，而不是悄悄什么都不做。
     find_task: Callable[[str], Awaitable[str | None]] | None = None
     delete_task: Callable[[str], Awaitable[None]] | None = None
+    # 读路径的「回答」也是依赖：图不认识模型，只认识这个 callable
+    answer_question: Callable[..., Awaitable[KnowledgeAnswer]] | None = None
     intents: Mapping[str, tuple[str, ...]] | None = None
 
 
@@ -76,16 +94,27 @@ NODE_NAMES: tuple[str, ...] = (
     "classify_intent",
     "fetch_customer",
     "retrieve_knowledge",
+    "answer",
     "draft_advice",
     "await_confirm",
     "commit_task",
 )
 
+# 只有这两个意图会改数据：判据是「有没有副作用」，不是「句子像不像问句」
+WRITE_INTENTS: tuple[str, ...] = (Intent.CREATE_TASK.value, Intent.DELETE_TASK.value)
 
-def thread_config(thread_id: str) -> dict[str, Any]:
-    """LangGraph 的「会话钥匙」。同一个 thread_id + 同一个 saver 才能续上状态。"""
 
-    return {"configurable": {"thread_id": thread_id}}
+def thread_config(thread_id: str, subject: RiskSubject | None = None) -> dict[str, Any]:
+    """LangGraph 的「会话钥匙」。同一个 thread_id + 同一个 saver 才能续上状态。
+
+    ``subject`` 是「这次请求是谁发的」，挂进 configurable 而不是 state：
+    它是请求上下文，不是业务状态，不该被存档、也不该影响节点路由。
+    """
+
+    configurable: dict[str, Any] = {"thread_id": thread_id}
+    if subject is not None:
+        configurable["subject"] = subject
+    return {"configurable": configurable}
 
 
 def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = None) -> Any:
@@ -124,6 +153,47 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
                 details={"customer_name": name, "code": "NO_OPEN_TASK"},
             )
         return {"target_task_id": task_id, "trace": ["resolve_target"]}
+
+    async def answer_node(state: GraphState, config: RunnableConfig) -> dict[str, Any]:
+        """读路径的收尾：检索、调模型、校验引用，全部发生在注入的 callable 里。
+
+        图只决定「什么时候该问」，不决定「怎么答」——所以换模型/换检索器不用动图。
+        """
+        if deps.answer_question is None:
+            raise InternalError("读路径未装配（缺少 answer_question 依赖）")
+        subject = (config.get("configurable") or {}).get("subject")
+        if not isinstance(subject, RiskSubject):
+            # 没有身份也要能答，但不能冒用别人：换成匿名主体
+            subject = RiskSubject(subject_id="anonymous")
+        # 闲聊不检索：问了也召不回东西，白花一次检索
+        use_knowledge = state["intent"] != Intent.CHITCHAT.value
+        result = await deps.answer_question(
+            state["task"], use_knowledge=use_knowledge, subject=subject
+        )
+        usage = result.response.usage if result.response else LLMUsage()
+        return {
+            "answer": result.text,
+            "retrieval_ran": use_knowledge,
+            "retrieved": [
+                {
+                    "label": f"K{index}",
+                    "chunk_id": hit.chunk.id,
+                    "title": hit.chunk.title,
+                    "score": round(hit.score, 4),
+                }
+                for index, hit in enumerate(result.hits, start=1)
+            ],
+            "traceable": result.traceable,
+            "refused": result.refused,
+            "llm_called": result.llm_called,
+            "model": result.response.model if result.response else "",
+            "provider": result.response.provider if result.response else "internal",
+            "stop_reason": (result.response.stop_reason or "") if result.response else "refused",
+            "usage_input": usage.input_tokens,
+            "usage_output": usage.output_tokens,
+            "usage_cost": usage.cost_usd,
+            "trace": ["answer"],
+        }
 
     async def draft_advice_node(state: GraphState) -> dict[str, Any]:
         # 2.1 的草稿是模板拼的，故意的：先证明「图能跑通」，2.3 再接模型。
@@ -189,18 +259,24 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
     def route_after_classify(state: GraphState) -> str:
         # 返回的是「边上的标签」，不是节点名；映射表在 add_conditional_edges 里。
         if state["intent"] == Intent.CHITCHAT.value:
-            return "done"
+            return "answer"
         if state["intent"] == Intent.DELETE_TASK.value:
             return "target"
         if state.get("customer_name"):
             return "customer"
         return "knowledge"
 
+    def route_after_retrieve(state: GraphState) -> str:
+        """同一个节点之后按「有没有副作用」分岔：读直接答，写先出草稿再等人确认。"""
+        if state["intent"] in WRITE_INTENTS:
+            return "draft"
+        return "answer"
+
     def route_after_draft(state: GraphState) -> str:
         # 只有「建任务」需要人工确认；纯问答问完就答，不打扰用户。
         # [TUTOR-WHY] 判据是「这一轮有没有写动作」，不是「哪几个意图」：
         # 新增写意图只改这里一处，而不是到处补 if。
-        if state["intent"] in (Intent.CREATE_TASK.value, Intent.DELETE_TASK.value):
+        if state["intent"] in WRITE_INTENTS:
             return "confirm"
         return "done"
 
@@ -208,6 +284,7 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
     builder.add_node("classify_intent", classify_intent_node)
     builder.add_node("fetch_customer", fetch_customer_node)
     builder.add_node("retrieve_knowledge", retrieve_knowledge_node)
+    builder.add_node("answer", answer_node)
     builder.add_node("resolve_target", resolve_target_node)
     builder.add_node("draft_advice", draft_advice_node)
     builder.add_node("await_confirm", await_confirm_node)
@@ -221,13 +298,16 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
             "customer": "fetch_customer",
             "target": "resolve_target",
             "knowledge": "retrieve_knowledge",
-            "done": END,
+            "answer": "answer",
         },
     )
     # 知识检索是公共步骤：有客户档案也照样要查政策，两条路径在这里汇合。
     builder.add_edge("resolve_target", "draft_advice")
     builder.add_edge("fetch_customer", "retrieve_knowledge")
-    builder.add_edge("retrieve_knowledge", "draft_advice")
+    builder.add_conditional_edges(
+        "retrieve_knowledge", route_after_retrieve, {"draft": "draft_advice", "answer": "answer"}
+    )
+    builder.add_edge("answer", END)
     builder.add_conditional_edges(
         "draft_advice", route_after_draft, {"confirm": "await_confirm", "done": END}
     )

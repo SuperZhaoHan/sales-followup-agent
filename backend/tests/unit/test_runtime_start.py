@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.graph import GraphDeps, build_graph
+from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.runtime import AgentRuntime
 from app.store.sqlite_store import CustomerStore
 
@@ -30,6 +31,19 @@ class RecordingDeps:
     async def retrieve_knowledge(self, query: str) -> str:
         return "续保核保期 15 天"
 
+    async def answer_question(
+        self, question: str, *, use_knowledge: bool, subject: object
+    ) -> KnowledgeAnswer:
+        return KnowledgeAnswer(
+            text="闲聊答复",
+            hits=(),
+            citations=(),
+            traceable=None,
+            refused=False,
+            llm_called=False,
+            dropped_labels=(),
+        )
+
     async def commit_task(self, payload: Mapping[str, str]) -> str:
         self.commits.append(dict(payload))
         return f"tk-{len(self.commits)}"
@@ -39,6 +53,7 @@ class RecordingDeps:
             lookup_customer=self.lookup_customer,
             retrieve_knowledge=self.retrieve_knowledge,
             commit_task=self.commit_task,
+            answer_question=self.answer_question,
             intents=INTENTS,
         )
 
