@@ -228,8 +228,45 @@ async def chat_stream(
     request: Request,
     settings: AppConfig = Depends(get_settings),
     gateway: LLMGateway = Depends(get_llm_gateway),
+    domain: DomainPack = Depends(get_domain),
+    store: CustomerStore = Depends(get_store),
+    runtime: AgentRuntime = Depends(get_agent_runtime),
 ) -> StreamingResponse:
     template = _resolve_template(payload)
+
+    # 写动作在流式入口也必须转图：否则前端默认勾着「流式」，
+    # 演示时打个"建个提醒"会被模型口头答应，库一行不动（假成功）。
+    # 流式这里只发一帧事件，不逐字吐：确认框是结构，不是文本。
+    if template is None:
+        question = _last_user_text(payload)
+        if classify_intent(question, domain.intents) in WRITE_INTENTS:
+            customer_name = extract_customer_name(question, store.list_contact_names())
+            thread_id = payload.thread_id or f"chat-{uuid4().hex}"
+            outcome = await runtime.start(thread_id, question, customer_name)
+
+            async def confirm_stream() -> AsyncIterator[str]:
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {
+                            "awaiting_confirm": {
+                                "thread_id": outcome.thread_id,
+                                "question": outcome.question,
+                                "status": outcome.status,
+                            }
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n\n"
+                )
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(
+                confirm_stream(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
+
     llm_request = _build_request(payload, settings, template)
     subject = _subject(payload, request)
     template_fingerprint = template.fingerprint() if template else None

@@ -606,3 +606,15 @@ code {
     display: none;
   }
 }
+
+/* ---------- 确认框（图暂停时） ---------- */
+.confirm {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0 0 12px;
+}
+
+.confirm button {
+  padding: 6px 14px;
+  font-size: 13px;
+}

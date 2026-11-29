@@ -55,3 +55,40 @@ def test_read_question_never_asks_for_confirm(client: TestClient) -> None:
     assert data["status"] == "answered"
     assert data["confirm_question"] is None
     assert data["thread_id"] is None
+
+
+def test_delete_after_create_goes_through_same_entry(client: TestClient) -> None:
+    """同一条链走两次：建完紧接着删，删也必须先停在确认框上，不能直接删。"""
+
+    created = _ask(client, "给张伟建个提醒，下周三续保")
+    client.post(
+        "/v1/tasks/confirm",
+        json={"thread_id": created["thread_id"], "approved": True},
+        headers=OPERATOR,
+    )
+
+    deletion = _ask(client, "把张伟那条待办删了")
+    assert deletion["status"] == "awaiting_confirm", "删除必须走确认，不能一句话就删"
+    assert "撤销任务" in deletion["confirm_question"]
+
+    confirmed = client.post(
+        "/v1/tasks/confirm",
+        json={"thread_id": deletion["thread_id"], "approved": True},
+        headers=OPERATOR,
+    )
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "confirmed"
+
+
+def test_stream_entry_also_routes_write_to_graph(client: TestClient) -> None:
+    """前端默认勾着「流式」，写动作在流式入口也必须转图，不能只改非流式。"""
+
+    response = client.post(
+        "/v1/chat/stream",
+        json={"messages": [{"role": "user", "content": "给张伟建个提醒，下周三续保"}]},
+    )
+
+    assert response.status_code == 200
+    text = response.text
+    assert "awaiting_confirm" in text, text
+    assert "thread_id" in text

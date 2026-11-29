@@ -11,6 +11,12 @@
 
 const API_BASE = "/v1";
 
+/**
+ * 演示用的坐席身份。真实环境这两行换成登录态下发的 token 解出来的身份，
+ * 前端不该自己声明"我是 operator"——这里写死是为了让演示能点通确认。
+ */
+const ACTOR_HEADERS = { "X-Actor-Id": "zhaohan", "X-Actor-Role": "operator" };
+
 const els = {
   statusDot: document.getElementById("status-dot"),
   statusText: document.getElementById("status-text"),
@@ -171,6 +177,53 @@ function addAssistantMessage() {
   };
 }
 
+/**
+ * 图停在确认框：把结构画成两个按钮，点完把结果写回同一个气泡。
+ * 不在按钮里直接"答应"——必须回后端 /v1/tasks/confirm，确认才算数。
+ */
+function attachConfirm(message, threadId, question) {
+  message.finish(question || "需要你确认后才会执行");
+
+  const actions = document.createElement("div");
+  actions.className = "confirm";
+  const yes = document.createElement("button");
+  yes.className = "primary small";
+  yes.textContent = "确认执行";
+  const no = document.createElement("button");
+  no.className = "ghost small";
+  no.textContent = "取消";
+  actions.append(yes, no);
+  message.bubble.after(actions);
+
+  const send = async (approved) => {
+    yes.disabled = true;
+    no.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/tasks/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...ACTOR_HEADERS },
+        body: JSON.stringify({ thread_id: threadId, approved }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body) throw new ApiError(res.status, body);
+      const text = approved
+        ? `已执行${body.task_id ? `：${body.task_id}` : ""}`
+        : "已取消，数据没有改动";
+      message.finish(text);
+      actions.remove();
+    } catch (error) {
+      yes.disabled = false;
+      no.disabled = false;
+      addErrorMessage(
+        error instanceof ApiError ? error : { code: "CLIENT_ERROR", status: 0, message: error.message },
+      );
+    }
+  };
+
+  yes.addEventListener("click", () => send(true));
+  no.addEventListener("click", () => send(false));
+}
+
 function addErrorMessage(err) {
   hideEmpty();
   const wrap = document.createElement("div");
@@ -245,6 +298,7 @@ async function sendStreaming(payload, message) {
   let ttfb = null;
   let text = "";
   let doneEvent = null;
+  let awaiting = null;
 
   try {
     const res = await fetch(`${API_BASE}/chat/stream`, {
@@ -291,6 +345,11 @@ async function sendStreaming(payload, message) {
         }
 
         if (event.error) throw new ApiError(res.status, { ok: false, error: event.error });
+        if (event.awaiting_confirm) {
+          awaiting = event.awaiting_confirm;
+          message.finish(awaiting.question || "需要你确认后才会执行");
+          continue;
+        }
         if (event.delta) {
           if (ttfb === null) ttfb = performance.now() - started;
           text += event.delta;
@@ -316,6 +375,12 @@ async function sendStreaming(payload, message) {
   const latencyMs = doneEvent?.latency_ms;
   const usage = doneEvent?.usage;
   const template = doneEvent?.prompt_template;
+
+  if (awaiting) {
+    // 写动作不是"回答"，不报 token 指标，直接给确认框
+    attachConfirm(message, awaiting.thread_id, awaiting.question);
+    return { text: awaiting.question, usage, latencyMs, template, ttfb, status: awaiting.status };
+  }
 
   message.finish(text);
   message.setMeta(
@@ -343,6 +408,10 @@ async function sendOnce(payload, message) {
     if (!res.ok || !body?.ok) throw new ApiError(res.status, body);
 
     const data = body.data;
+    if (data.status === "awaiting_confirm") {
+      attachConfirm(message, data.thread_id, data.confirm_question || data.text);
+      return data;
+    }
     message.finish(data.text);
     message.setMeta(
       buildMetricList({
