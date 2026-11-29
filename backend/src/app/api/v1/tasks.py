@@ -6,6 +6,7 @@ TTL/幂等/审计都在服务层，接口改动不该影响这些规则。
 
 from __future__ import annotations
 
+import structlog
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,6 +17,7 @@ from app.core.errors import ConflictError, PermissionDeniedError
 from app.security.roles import Actor, ensure_confirm_permission
 from app.store.sqlite_store import CustomerStore
 
+logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 
@@ -62,4 +64,20 @@ async def confirm_task_endpoint(
             f"确认动作被拒绝：{outcome.code}",
             details={"code": outcome.code, "status": outcome.status},
         )
+    # 确认结果也要进同一条对话流水：审计表只有「一行操作」，
+    # 业务回溯看的是「这个会话最后到底有没有落地」。
+    try:
+        store.append_message(
+            thread_id=payload.thread_id,
+            role="system",
+            content=(
+                f"已执行：{outcome.task_id}"
+                if outcome.status == "confirmed" and outcome.task_id
+                else f"确认结果：{outcome.status}"
+            ),
+            meta={"status": outcome.status, "task_id": outcome.task_id, "actor": actor.actor_id},
+        )
+    except Exception:  # noqa: BLE001 - 留痕失败不改变业务结论
+        logger.exception("confirm_message_write_failed", thread_id=payload.thread_id)
+
     return ConfirmResponse(status=outcome.status, task_id=outcome.task_id)

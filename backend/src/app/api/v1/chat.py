@@ -13,6 +13,7 @@ from app.agent.customer_match import extract_customer_name
 from app.agent.intent import classify_intent
 from app.agent.runtime import AgentRuntime, AskOutcome, StartOutcome
 from app.agent.state import Intent
+from app.agent.transcript import record_turn
 from app.api.deps import (
     get_agent_runtime,
     get_domain,
@@ -180,16 +181,49 @@ async def chat(
             outcome = await runtime.start(
                 thread_id, question, customer_name, _subject(payload, request)
             )
-            return _write_envelope(
-                outcome, settings, round((time.perf_counter() - started) * 1000, 2)
+            latency = round((time.perf_counter() - started) * 1000, 2)
+            record_turn(
+                store,
+                thread_id=thread_id,
+                question=question,
+                answer=outcome.question or "",
+                meta={
+                    "status": outcome.status,
+                    "intent": outcome.intent,
+                    "customer_name": customer_name,
+                    "latency_ms": latency,
+                    "llm_called": False,
+                },
+                tenant_id=payload.tenant_id,
             )
+            return _write_envelope(outcome, settings, latency)
 
         # ② 其余全部走同一个循环：读不弹确认，写才停
         thread_id = payload.thread_id or f"chat-{uuid4().hex}"
         answered = await runtime.ask(thread_id, question, _subject(payload, request))
-        return _answer_envelope(
-            answered, settings, round((time.perf_counter() - started) * 1000, 2)
+        latency = round((time.perf_counter() - started) * 1000, 2)
+        record_turn(
+            store,
+            thread_id=thread_id,
+            question=question,
+            answer=answered.text,
+            meta={
+                "status": "answered",
+                "model": answered.model,
+                "provider": answered.provider,
+                "input_tokens": answered.usage_input,
+                "output_tokens": answered.usage_output,
+                "cost_usd": answered.usage_cost,
+                "latency_ms": latency,
+                # 答案的依据：哪几个块、引用校验过没过、有没有拒答
+                "retrieved": [chunk.get("chunk_id") for chunk in (answered.retrieved or ())],
+                "traceable": answered.traceable,
+                "refused": answered.refused,
+                "llm_called": answered.llm_called,
+            },
+            tenant_id=payload.tenant_id,
         )
+        return _answer_envelope(answered, settings, latency)
 
     response = await gateway.complete(
         _build_request(payload, settings, template),
@@ -236,6 +270,20 @@ async def chat_stream(
             thread_id = payload.thread_id or f"chat-{uuid4().hex}"
             outcome = await runtime.start(
                 thread_id, question, customer_name, _subject(payload, request)
+            )
+            record_turn(
+                store,
+                thread_id=thread_id,
+                question=question,
+                answer=outcome.question or "",
+                meta={
+                    "status": outcome.status,
+                    "intent": outcome.intent,
+                    "customer_name": customer_name,
+                    "llm_called": False,
+                    "channel": "stream",
+                },
+                tenant_id=payload.tenant_id,
             )
 
             async def confirm_stream() -> AsyncIterator[str]:

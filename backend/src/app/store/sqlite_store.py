@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import threading
 from collections.abc import Iterable
@@ -64,6 +65,18 @@ CREATE TABLE IF NOT EXISTS actions (
 CREATE INDEX IF NOT EXISTS idx_tasks_customer ON tasks(customer_name);
 CREATE INDEX IF NOT EXISTS idx_actions_thread ON actions(thread_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_actions_idem ON actions(idem_key) WHERE idem_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    meta TEXT,
+    tenant_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_thread_seq ON messages(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, seq);
 """
 
 # 白名单：表名/列名不参与 SQL 拼接，静态扫描（bandit B608）也不会报
@@ -77,6 +90,20 @@ _UPDATES = {
     ("contacts", "last_interaction_at"): "UPDATE contacts SET last_interaction_at = ? WHERE id = ?",
     ("assets", "status"): "UPDATE assets SET status = ? WHERE id = ?",
 }
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    """一条对话流水。``seq`` 会话内自增，``meta`` 是证据（模型、召回、引用校验结果）。"""
+
+    id: str
+    thread_id: str
+    seq: int
+    role: str
+    content: str
+    meta: dict[str, object]
+    tenant_id: str | None
+    created_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +415,65 @@ class CustomerStore:
         return int(row[0]) if row else 0
 
     # ------------------------------------------------------------------ 确认动作审计
+
+    def append_message(
+        self,
+        *,
+        thread_id: str,
+        role: str,
+        content: str,
+        meta: dict[str, object] | None = None,
+        tenant_id: str | None = None,
+    ) -> str:
+        """追加一条对话。**只追加，不更新、不删除**：原文是审计证据。
+
+        ``seq`` 在锁内算，保证同一会话的序号连续；并发写同一会话会串行化。
+        """
+        with self._lock:
+            seq = int(
+                self.conn.execute(
+                    "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE thread_id = ?",
+                    (thread_id,),
+                ).fetchone()[0]
+            )
+            message_id = (
+                "msg-" + hashlib.sha256(f"{thread_id}|{seq}|{role}".encode()).hexdigest()[:12]
+            )
+            self.conn.execute(
+                "INSERT INTO messages (id, thread_id, seq, role, content, meta, tenant_id, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    message_id,
+                    thread_id,
+                    seq,
+                    role,
+                    content,
+                    json.dumps(meta or {}, ensure_ascii=False),
+                    tenant_id,
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                ),
+            )
+            self.conn.commit()
+        return message_id
+
+    def list_messages(self, thread_id: str) -> tuple[Message, ...]:
+        """按序号取整个会话。审计与答错复现都从这里读。"""
+        rows = self.conn.execute(
+            "SELECT * FROM messages WHERE thread_id = ? ORDER BY seq", (thread_id,)
+        ).fetchall()
+        return tuple(
+            Message(
+                id=str(row["id"]),
+                thread_id=str(row["thread_id"]),
+                seq=int(row["seq"]),
+                role=str(row["role"]),
+                content=str(row["content"]),
+                meta=json.loads(row["meta"] or "{}"),
+                tenant_id=row["tenant_id"],
+                created_at=str(row["created_at"]),
+            )
+            for row in rows
+        )
 
     def record_action(
         self, *, thread_id: str, kind: str, status: str, detail: str | None = None
