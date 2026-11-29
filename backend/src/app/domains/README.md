@@ -1,6 +1,6 @@
 # 换行业：一个目录，八个步骤
 
-能零代码换的是**同一套销售动作**（保险 → 课程 → 车险 → 课程续购）。
+能零代码换的是**同一套销售动作**（保险 → 教育 → 车险 → 教育续购）。
 不随行业变的部分：Agent 循环、停机判据、风控、写操作确认、审计。它们属于安全策略，不属于业务。
 
 ---
@@ -30,7 +30,7 @@
 cp -R src/app/domains/insurance src/app/domains/course
 
 # 2. 改身份：name 必须等于目录名，entry_template 指向下面要写的模板键
-#    domain.yaml -> name: course / display_name: 课程私域续购 / entry_template: course_summary
+#    domain.yaml -> name: course / display_name: 教育私域续购 / entry_template: course_summary
 
 # 3. templates.yaml：四段正文，键名用 course_summary
 #    占位符保持 {profile} / {assets} / {history}（见第四节）
@@ -65,10 +65,10 @@ cp -R src/app/domains/insurance src/app/domains/course
 
 三个变量名跨行业**保持不改**，由调用方统一填：
 
-| 变量 | 含义 | 课程行业对应 |
+| 变量 | 含义 | 教育行业对应 |
 |---|---|---|
-| `{profile}` | 客户/学员基本资料 | 学员年级、意向课程 |
-| `{assets}` | 已持有的东西 | 已购课程、剩余课时 |
+| `{profile}` | 客户/学员基本资料 | 学员年级、意向班型 |
+| `{assets}` | 已持有的东西 | 已购班型、剩余课时 |
 | `{history}` | 最近互动记录 | 上次上课/试听反馈 |
 
 改了名字，`chat.py` 那边传参就要跟着改——那就不再是"零代码"。

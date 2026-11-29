@@ -155,7 +155,7 @@ def test_same_sentence_is_classified_differently_by_pack() -> None:
 
     # 保险词表里没有"学员""试听"，整句落进闲聊
     assert classify_intent(sentence, pack.intents) is Intent.CHITCHAT
-    # 换成课程词表，同一句话命中查客户
+    # 换成教育行业词表，同一句话命中查客户
     assert classify_intent(sentence, {"ask_customer": ("学员", "试听")}) is Intent.ASK_CUSTOMER
 
 
