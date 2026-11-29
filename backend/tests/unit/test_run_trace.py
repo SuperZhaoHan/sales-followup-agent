@@ -145,6 +145,20 @@ async def test_commit_row_names_the_tool_it_actually_ran(rows: list[dict[str, An
 
     commit_rows = [row for row in rows if row["node"] == "commit_task"]
     assert commit_rows and commit_rows[0]["tool"] == "create_task"
+    # 落库那一步才带待办号；前面的节点还没有号
+    assert commit_rows[0]["task_id"] == "tk-unit-1"
+    assert all(row["task_id"] is None for row in rows if row["node"] != "commit_task")
+    # 恢复会**重跑**被 interrupt 打断的那个节点：confirm 这条轨迹的头一行是
+    # await_confirm 的第二次执行，所以写 5 行 + 确认 2 行 = 7 行，不是 6 行。
+    assert [row["node"] for row in rows] == [
+        "classify_intent",
+        "fetch_customer",
+        "retrieve_knowledge",
+        "draft_advice",
+        "await_confirm",
+        "await_confirm",
+        "commit_task",
+    ]
 
 
 async def test_failed_node_is_recorded_and_error_still_propagates(

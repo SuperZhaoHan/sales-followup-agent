@@ -152,3 +152,15 @@ def test_run_rows_are_ordered_and_scoped_by_trace(store: CustomerStore) -> None:
     assert runs[1].duration_ms == pytest.approx(1.5)
     assert {run.tenant_id for run in runs} == {"acme"}
     assert len(store.runs_for(other)) == 1, "别的轨迹的行不能串进来"
+
+    # 业务待办维度：只有写了 task_id 的行才归到这条待办名下
+    store.record_run(
+        trace_id=other,
+        thread_id="contract-thread",
+        node="commit_task",
+        tool="create_task",
+        task_id="tk-contract-1",
+    )
+    task_rows = store.runs_for_task("tk-contract-1")
+    assert [run.node for run in task_rows] == ["commit_task"]
+    assert task_rows[0].trace_id == other

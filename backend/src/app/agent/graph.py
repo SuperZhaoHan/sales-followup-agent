@@ -193,7 +193,8 @@ def _traced_node(
         finally:
             # trace 为空 = 这条链路没接观测（老测试、脚本），直接不写，别造半条轨迹
             if trace_id and recorder is not None:
-                after_tokens, after_cost = _usage_of({**state, **(out or {})})
+                merged: Mapping[str, Any] = {**state, **(out or {})}
+                after_tokens, after_cost = _usage_of(merged)
                 tool_name = tool(state) if callable(tool) else tool
                 try:
                     await asyncio.to_thread(
@@ -202,6 +203,8 @@ def _traced_node(
                         thread_id=thread_id,
                         node=name,
                         tool=tool_name,
+                        # 只有真正落库/删库的步骤才有待办号：起草轮还没这个号
+                        task_id=merged.get("task_id"),
                         tokens=max(after_tokens - before_tokens, 0),
                         cost_usd=max(after_cost - before_cost, 0.0),
                         duration_ms=(time.perf_counter() - started) * 1000,

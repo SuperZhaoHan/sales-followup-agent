@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS runs (
     seq BIGINT NOT NULL,
     trace_id TEXT NOT NULL,
     thread_id TEXT NOT NULL,
+    task_id TEXT,
     node TEXT NOT NULL,
     tool TEXT,
     tokens INTEGER NOT NULL DEFAULT 0,
@@ -200,6 +201,7 @@ class Run:
     seq: int
     trace_id: str
     thread_id: str
+    task_id: str | None
     node: str
     tool: str | None
     tokens: int
@@ -285,6 +287,7 @@ class CustomerStore:
         conn.executescript(SCHEMA)
         self._ensure_action_columns(conn)
         self._ensure_task_columns(conn)
+        self._ensure_run_columns(conn)
         conn.commit()
         return conn
 
@@ -297,6 +300,8 @@ class CustomerStore:
             raise ValidationError("Postgres 后端缺少 dsn", details={"field": "app.store_dsn"})
         conn = psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row)
         conn.execute(SCHEMA)
+        # Postgres 老库也要补列：``ADD COLUMN IF NOT EXISTS`` 原生幂等，不用查 information_schema
+        conn.execute("ALTER TABLE runs ADD COLUMN IF NOT EXISTS task_id TEXT")
         return conn
 
     @staticmethod
@@ -311,6 +316,14 @@ class CustomerStore:
             conn.execute("ALTER TABLE actions ADD COLUMN idem_key TEXT")
         if "result" not in columns:
             conn.execute("ALTER TABLE actions ADD COLUMN result TEXT")
+
+    @staticmethod
+    def _ensure_run_columns(conn: sqlite3.Connection) -> None:
+        """给老库补 ``runs.task_id``：待办生命周期要能从轨迹这一侧串起来。"""
+
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)").fetchall()}
+        if "task_id" not in columns:
+            conn.execute("ALTER TABLE runs ADD COLUMN task_id TEXT")
 
     @staticmethod
     def _ensure_task_columns(conn: sqlite3.Connection) -> None:
@@ -714,6 +727,7 @@ class CustomerStore:
         thread_id: str,
         node: str,
         tool: str | None = None,
+        task_id: str | None = None,
         tokens: int = 0,
         cost_usd: float = 0.0,
         duration_ms: float = 0.0,
@@ -733,14 +747,15 @@ class CustomerStore:
         created_at = datetime.now(UTC).isoformat(timespec="milliseconds")
         self._execute(
             "INSERT INTO runs "
-            "(id, seq, trace_id, thread_id, node, tool, tokens, cost_usd, duration_ms, status, "
-            "tenant_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(id, seq, trace_id, thread_id, task_id, node, tool, tokens, cost_usd, duration_ms, "
+            "status, tenant_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 run_id,
                 seq,
                 trace_id,
                 thread_id,
+                task_id,
                 node,
                 tool,
                 tokens,
@@ -756,6 +771,7 @@ class CustomerStore:
             seq=seq,
             trace_id=trace_id,
             thread_id=thread_id,
+            task_id=task_id,
             node=node,
             tool=tool,
             tokens=tokens,
@@ -775,6 +791,18 @@ class CustomerStore:
 
         rows = self._execute(
             "SELECT * FROM runs WHERE trace_id = ? ORDER BY seq, created_at, id", (trace_id,)
+        ).fetchall()
+        return tuple(_to_run(row) for row in rows)
+
+    def runs_for_task(self, task_id: str) -> tuple[Run, ...]:
+        """按业务待办号取轨迹行：回答「这个待办是被哪次请求建出来、哪次撤掉的」。
+
+        注意只有真正落库/删库的那一步才有 ``task_id``——起草轮（确认之前）还没有任务号，
+        它的证据在 ``actions`` 的确认记录与 ``tasks.dedupe_key`` 上。
+        """
+
+        rows = self._execute(
+            "SELECT * FROM runs WHERE task_id = ? ORDER BY seq, created_at, id", (task_id,)
         ).fetchall()
         return tuple(_to_run(row) for row in rows)
 
@@ -816,6 +844,7 @@ def _to_run(row: Mapping[str, Any]) -> Run:
         seq=int(row["seq"]),
         trace_id=str(row["trace_id"]),
         thread_id=str(row["thread_id"]),
+        task_id=None if row["task_id"] is None else str(row["task_id"]),
         node=str(row["node"]),
         tool=None if row["tool"] is None else str(row["tool"]),
         tokens=int(row["tokens"]),

@@ -99,3 +99,32 @@ def test_failed_node_is_visible_in_trace(client: TestClient, app: FastAPI) -> No
     assert [run.node for run in runs] == ["classify_intent", "resolve_target"]
     assert runs[-1].status == "error"
     assert response.status_code >= 400, "业务错要回给用户，不能假装成功"
+
+
+def test_task_lifecycle_is_queryable_by_task_id(client: TestClient, app: FastAPI) -> None:
+    """一个待办的「建」与「撤」两次请求，靠 task_id 能串成一条线，且轨迹各是各的。"""
+
+    _ask(client, WRITE_TEXT, "t-run-life")
+    created = client.post(
+        "/v1/tasks/confirm",
+        json={"thread_id": "t-run-life", "approved": True},
+        headers=OPERATOR,
+    )
+    assert created.status_code == 200, created.text
+    task_id = created.json()["task_id"]
+    assert task_id.startswith("tk-")
+
+    rows = app.state.store.runs_for_task(task_id)
+    assert [run.tool for run in rows] == ["create_task"]
+
+    _ask(client, "把张伟的待办删了", "t-run-life-del")
+    deleted = client.post(
+        "/v1/tasks/confirm",
+        json={"thread_id": "t-run-life-del", "approved": True},
+        headers=OPERATOR,
+    )
+    assert deleted.status_code == 200, deleted.text
+
+    rows = app.state.store.runs_for_task(task_id)
+    assert [run.tool for run in rows] == ["create_task", "delete_task"]
+    assert rows[0].trace_id != rows[1].trace_id, "建和撤是两次请求，轨迹号必须不同"

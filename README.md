@@ -30,7 +30,7 @@
 | 对话流水 `messages`：原文 + 证据（模型/token/费用/召回 id/引用率），读写共用 `thread_id` | 已实现 | `benchmarks/2026-11-29-messages/` |
 | 操作审计 `actions`：一次写操作一行，幂等键 + 部分唯一索引 | 已实现 | `benchmarks/2026-11-28-idempotent-replay/` |
 | 状态持久化：`InMemorySaver` / `AsyncPostgresSaver` 可切换 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
-| 一次任务一条轨迹：`runs` 表按 `trace_id` 串起每个节点，记增量 token / 耗时 / 工具 | 已实现 | `tests/integration/test_runs.py` |
+| 一条轨迹两种视角：`runs` 表按 `trace_id` 串起一次请求的每个节点，落库节点另带 `task_id`，一个待办的建与撤可串 | 已实现 | `tests/integration/test_runs.py` |
 | 业务库双后端：SQLite（默认）/ Postgres（可选），同一套 store 接口，契约用例两边都跑 | 已实现 | `tests/integration/test_store_contract.py` |
 | 风控链：限流 / 配额 / 预算 / 注入检测 / 模型白名单 / 熔断 | 已实现 | — |
 | 观测：首字延迟、token、费用、往返耗时写日志与指标 | 已实现 | — |
@@ -115,6 +115,10 @@ app:
 - 向量索引在 Postgres + pgvector，checkpoint 可切 Postgres，三处存储各自独立；
 - `agent.checkpoint_dsn` 默认空 → `InMemorySaver`，重启丢线程，挂起的确认会变成「查不到」；
 - `messages` 原文保留 90 天的策略已定口径，**清理任务未实现**；
+- 轨迹的节点顺序靠进程内 `seq`；改一行代码不改契约，但多副本部署下**不能**用它排跨进程的先后，
+  真要多机串行得换统一序列或按 `created_at + 插入序` 在库侧定序；
+- 恢复会重跑被 `interrupt` 打断的那个节点，所以确认轨迹的第一行是 `await_confirm` 的第二次执行；
+  这是真实执行次数，不是重复记账；
 - 确认只支持「同意 / 拒绝」，不支持改参数后再批；
 - 认人靠已知姓名表做子串匹配，同句多名只取最早出现，重名会认错；
 - 每个只读问答也写一条 checkpoint，PG 下是真实增长，需与 `messages` 一并做保留策略；
