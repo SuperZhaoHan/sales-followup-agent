@@ -123,3 +123,28 @@ def test_message_write_failure_does_not_break_answer(
 
     assert data["status"] == "answered", "留痕失败不该改变 HTTP 结果"
     assert data["text"]
+
+
+def test_confirm_message_keeps_tenant(app: FastAPI, client: TestClient) -> None:
+    """同一会话的三次落库要属于同一个租户，尤其是确认回调那一条。"""
+
+    created = client.post(
+        "/v1/chat",
+        json={
+            "messages": [{"role": "user", "content": "给张伟建个提醒，下周三续保"}],
+            "thread_id": "t-msg-tenant",
+            "tenant_id": "acme",
+        },
+    )
+    assert created.status_code == 200, created.text
+
+    confirmed = client.post(
+        "/v1/tasks/confirm",
+        json={"thread_id": "t-msg-tenant", "approved": True, "tenant_id": "acme"},
+        headers=OPERATOR,
+    )
+    assert confirmed.status_code == 200, confirmed.text
+
+    messages = app.state.store.list_messages("t-msg-tenant")
+    assert messages[-1].role == "system"
+    assert {message.tenant_id for message in messages} == {"acme"}, "确认那条不能丢租户"

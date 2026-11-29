@@ -26,6 +26,8 @@ class ConfirmRequest(BaseModel):
 
     thread_id: str = Field(min_length=1, max_length=64, description="会话 id，由发起方生成并持有")
     approved: bool = Field(description="True=确认执行，False=拒绝")
+    # 多租户下这一轮要落回同一个租户：发起时带了就带回来，否则这条消息查不到归属。
+    tenant_id: str | None = Field(default=None, max_length=128, description="发起会话时的租户")
 
 
 class ConfirmResponse(BaseModel):
@@ -73,6 +75,7 @@ async def confirm_task_endpoint(
                 else f"确认结果：{outcome.status}"
             ),
             meta={"status": outcome.status, "task_id": outcome.task_id, "actor": actor.actor_id},
+            tenant_id=payload.tenant_id,
         )
     except Exception:  # noqa: BLE001 - 留痕失败不改变业务结论
         logger.exception("confirm_message_write_failed", thread_id=payload.thread_id)

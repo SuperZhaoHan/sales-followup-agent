@@ -209,7 +209,8 @@ async def chat(
             answer=answered.text,
             meta={
                 "status": "answered",
-                "model": answered.model,
+                # 与对外响应同一个口径：没调模型时用配置值，避免库里是空串、接口是另一个值
+                "model": answered.model or settings.llm.model,
                 "provider": answered.provider,
                 "input_tokens": answered.usage_input,
                 "output_tokens": answered.usage_output,
@@ -325,7 +326,7 @@ async def chat_stream(
             answer=asked.text,
             meta={
                 "status": "answered",
-                "model": asked.model,
+                "model": asked.model or settings.llm.model,
                 "provider": asked.provider,
                 "input_tokens": asked.usage_input,
                 "output_tokens": asked.usage_output,
