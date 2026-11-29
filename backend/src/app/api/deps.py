@@ -9,6 +9,7 @@ from app.core.config import AppConfig
 from app.core.errors import ConfigurationError
 from app.domains.registry import DomainPack
 from app.llm.gateway import LLMGateway
+from app.retrieval.retriever import Retriever
 from app.risk.engine import RiskEngine
 from app.security.secrets.resolver import SecretResolver
 from app.store.sqlite_store import CustomerStore
@@ -51,6 +52,13 @@ def get_domain(request: Request) -> DomainPack:
     if domain is None:
         raise ConfigurationError("domain pack is not initialized")
     return cast(DomainPack, domain)
+
+
+def get_retriever(request: Request) -> Retriever:
+    retriever = getattr(request.app.state, "retriever", None)
+    if retriever is None:
+        raise ConfigurationError("retriever is not initialized")
+    return cast(Retriever, retriever)
 
 
 def get_agent_runtime(request: Request) -> AgentRuntime:

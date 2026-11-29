@@ -8,19 +8,26 @@ import structlog
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from app.api.deps import get_llm_gateway, get_settings
+from app.agent.intent import classify_intent
+from app.agent.knowledge_answer import KnowledgeAnswer, answer_with_knowledge
+from app.agent.state import Intent
+from app.api.deps import get_domain, get_llm_gateway, get_retriever, get_settings
 from app.api.v1.schemas import (
     ChatEnvelope,
     ChatRequest,
     ChatResponse,
+    RetrievedChunk,
     UsageResponse,
 )
 from app.core.config import AppConfig
 from app.core.errors import AppError, InternalError
-from app.llm.base import LLMMessage, LLMRequest
+from app.domains.registry import DomainPack
+from app.llm.base import LLMMessage, LLMRequest, LLMUsage
 from app.llm.gateway import LLMGateway
 from app.llm.prompts import PromptTemplate, get_template
+from app.retrieval.retriever import Retriever
 from app.risk.models import RiskSubject
+from app.tools.bootstrap import min_score_from
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -63,15 +70,86 @@ def _subject(payload: ChatRequest, request: Request) -> RiskSubject:
     )
 
 
+def _last_user_text(payload: ChatRequest) -> str:
+    """取最后一句用户消息当检索问题。
+
+    多轮里「那它多少钱」这种指代句会查得很差，但先用最简单口径：
+    宁可查不准（拒答兜底），也不把整段历史拼成一个 query 去蒙。
+    """
+    for message in reversed(payload.messages):
+        if message.role == "user":
+            return message.content
+    return payload.messages[-1].content
+
+
+def _knowledge_envelope(
+    answer: KnowledgeAnswer, settings: AppConfig, latency_ms: float
+) -> ChatEnvelope:
+    """把「带资料的回答」翻译成对外结构。拒答与正常回答共用一条返回形状。"""
+    response = answer.response
+    usage = response.usage if response else LLMUsage()
+    return ChatEnvelope(
+        data=ChatResponse(
+            text=answer.text,
+            # 没调模型时没有 provider 可报，用 internal 表示「这个回答是本地决定的」
+            model=response.model if response else settings.llm.model,
+            provider=response.provider if response else "internal",
+            usage=UsageResponse(
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                total_tokens=usage.total_tokens,
+                cost_usd=usage.cost_usd,
+            ),
+            stop_reason=response.stop_reason if response else "refused",
+            latency_ms=latency_ms,
+            retrieved=[
+                RetrievedChunk(
+                    label=f"K{index}",
+                    chunk_id=hit.chunk.id,
+                    title=hit.chunk.title,
+                    score=round(hit.score, 4),
+                )
+                for index, hit in enumerate(answer.hits, start=1)
+            ],
+            traceable=answer.traceable,
+            refused=answer.refused,
+            llm_called=answer.llm_called,
+        )
+    )
+
+
 @router.post("", response_model=ChatEnvelope)
 async def chat(
     payload: ChatRequest,
     request: Request,
     settings: AppConfig = Depends(get_settings),
     gateway: LLMGateway = Depends(get_llm_gateway),
+    domain: DomainPack = Depends(get_domain),
+    retriever: Retriever = Depends(get_retriever),
 ) -> ChatEnvelope:
     template = _resolve_template(payload)
     started = time.perf_counter()
+
+    # 只有「没指定模板」且「意图是知识类」才走检索：
+    # 模板一旦给了，提示词就由调用方接管，后端不往里塞资料块（否则两套约束打架）。
+    if template is None:
+        question = _last_user_text(payload)
+        if classify_intent(question, domain.intents) is Intent.ASK_KNOWLEDGE:
+            answer = await answer_with_knowledge(
+                question=question,
+                retriever=retriever,
+                gateway=gateway,
+                subject=_subject(payload, request),
+                model=payload.model or settings.llm.model,
+                max_tokens=payload.max_tokens or settings.llm.max_tokens,
+                temperature=payload.temperature,
+                min_score=min_score_from(domain, settings.retrieval.min_score),
+                tenant_id=payload.tenant_id or "default",
+            )
+            return _knowledge_envelope(
+                answer, settings, round((time.perf_counter() - started) * 1000, 2)
+            )
+
     response = await gateway.complete(
         _build_request(payload, settings, template),
         _subject(payload, request),

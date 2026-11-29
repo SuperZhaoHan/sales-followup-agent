@@ -44,6 +44,15 @@ class UsageResponse(BaseModel):
     cost_usd: float
 
 
+class RetrievedChunk(BaseModel):
+    """一条召回。给调用方看的是「查到了什么」，不是分数本身。"""
+
+    label: str
+    chunk_id: str
+    title: str
+    score: float
+
+
 class ChatResponse(BaseModel):
     text: str
     model: str
@@ -53,6 +62,13 @@ class ChatResponse(BaseModel):
     # 端到端耗时（毫秒），与 usage.cost_usd 一起构成「每次调用的耗时与费用」记录。
     latency_ms: float
     prompt_template: dict[str, str] | None = None
+    # 检索留痕：None = 这次没走检索（闲聊/查档/模板路径）；[] = 走了但一条没召回。
+    retrieved: list[RetrievedChunk] | None = None
+    # 可追溯率：答案里的引用能对上目录的比例。None = 答案里一条引用都没有（不是满分）。
+    traceable: float | None = None
+    refused: bool = False
+    # False 时 usage 全为 0：拒答没有调模型，这是省钱的那一半。
+    llm_called: bool = True
 
 
 class ChatEnvelope(BaseModel):
