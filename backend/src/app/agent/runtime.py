@@ -190,7 +190,6 @@ async def build_agent_runtime(
         closer = pool.close
         saver_kind = "postgres"
     else:
-        # [TUTOR-WHY] 内存 saver 只适合本地/CI：进程一重启，所有待确认线程就消失了。
         # 这不是「简化版」，是「另一种故障边界」，必须在启动日志里说清楚。
         from langgraph.checkpoint.memory import InMemorySaver
 

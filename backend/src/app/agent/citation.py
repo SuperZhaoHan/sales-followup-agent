@@ -42,7 +42,6 @@ def build_catalog(
     """编号 → (kind, ref_id, 原文)。``chunks`` 是 ``(chunk_id, text)`` 的有序列表。"""
     catalog: dict[str, tuple[CitationKind, str, str]] = {}
     for index, value in enumerate(facts, start=1):
-        # [TUTOR-WHY] 事实的 ref_id 用序号：facts 里没有主键，取「第几条」最稳，也不泄露库结构
         catalog[f"F{index}"] = ("fact", f"F{index}", value)
     for index, (chunk_id, text) in enumerate(chunks, start=1):
         catalog[f"K{index}"] = ("knowledge", chunk_id, text)

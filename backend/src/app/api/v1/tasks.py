@@ -40,12 +40,10 @@ async def confirm_task_endpoint(
     runtime: AgentRuntime = Depends(get_agent_runtime),
     store: CustomerStore = Depends(get_store),
 ) -> ConfirmResponse:
-    # [TUTOR-WHY] 权限判定写在接口层、不在 confirm 服务层：服务层只管「能不能确认」，
     # 不认身份；同一份服务被脚本/定时任务调用时不该被 HTTP 的角色绑住。
     try:
         ensure_confirm_permission(actor)
     except PermissionDeniedError:
-        # [TUTOR-WHY] 拒绝也要留痕：谁、什么角色、想确认哪个线程。
         # 只记"被拒了"不记"谁被拒"，出了事查不出来。
         store.record_action(
             thread_id=payload.thread_id,
@@ -57,7 +55,6 @@ async def confirm_task_endpoint(
 
     outcome = await runtime.confirm(payload.thread_id, payload.approved)
     if outcome.http_status != 200:
-        # [TUTOR-WHY] 409 而不是 400：请求本身合法，是「现在的状态不允许」——
         # 语义上属于冲突，客户端据此判断是该刷新还是该放弃。
         # 用项目自己的 ConflictError：全局处理器会保留 code/status，而不是丢成一句 409。
         raise ConflictError(

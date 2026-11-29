@@ -1,110 +1,107 @@
 # 私域销售跟进 Agent
 
-给一线销售用的企微私域助手：基于传入的客户资料与最近互动，判断所处阶段，指出最值得推进的一件事，给一条能直接发出去的微信话术。
+给一线销售用的企微私域助手。业务域固定为**保险续保**（`domains/insurance`），
+外壳可换行业：换一份 domain pack 就换一套话术、规则与知识库。
 
-技术栈：Python 3.12+ / FastAPI / Pydantic v2 / SSE / nginx / Docker Compose / k8s / GitHub Actions。
+技术栈：Python 3.12+ / FastAPI / Pydantic v2 / LangGraph / SQLite + pgvector / SSE / nginx / Docker Compose / k8s / GitHub Actions。
 
-## 当前范围（v0.1）
+## 一条链，五个动作
 
-产品形态：单轮对话 + 结构化提示词 + 可观测指标。工具层与多步循环尚未接入，**当前版本不执行任何写操作**。
+演示路径固定为一条会话、一条链路：
 
-| 模块 | 状态 |
-|---|---|
-| 四段式提示词模板（role / task / constraints / output_format），缺变量拒绝渲染，模板指纹随响应返回 | 已实现 |
-| Chat 与 SSE 流式接口，逐次记录首字延迟、token、费用 | 已实现 |
-| 风控规则链（限流 / 配额 / 预算 / 模型白名单 / 提示注入检测 / 熔断），默认开启限流与注入检测 | 已实现 |
-| 统一错误信封、健康检查 live/ready、密钥隔离（`secret://` 引用） | 已实现 |
-| 幂等键存储（`IdempotencyStore`，含内存实现） | 组件就绪，待接入写接口 |
-| 前端控制台：流式渲染、单次调用指标、原始请求响应可查 | 已实现 |
-| 停机条件（done / max_steps / budget_exceeded / timeout / refused），超限时返回 `partial` + `missing` | 已实现 |
-| 意图识别（4 类，规则版）与最小循环（判停机 → 规划 → 执行工具 → 记账） | 已实现 |
-| 工具层（查客户 / 查持有资产 / 建待办） | 开发中 |
-| 阶段判定（客户阶段只从工具现查，不读上下文） | 开发中 |
-| 评测集与回归门禁 | 开发中 |
+```
+「查一下张伟」        → 查客户资料（只读）
+「他有什么产品」      → 查持有资产（只读）
+「给他建个续保提醒」  → 生成待办（写，先暂停等确认）
+「确认执行」          → 落库 + 审计 + 留痕（写）
+「把这条删了」        → 逻辑删除（写，同样要确认）
+```
 
-测试：120 项通过（1 项跳过，缺 `anthropic` 依赖）；CI 覆盖 lint、test（3.12/3.13/3.14）、
-security、build 与前端配置校验。
+读请求直接返回；写请求停下来等人点，确认后继续跑同一个图。
+对外只有两个入口：`POST /v1/chat`（发起）与 `POST /v1/tasks/confirm`（确认）。
+
+## 能力与状态
+
+| 模块 | 状态 | 证据 |
+|---|---|---|
+| 单入口分流：读走 `retrieve → answer`，写走 `draft → await_confirm`，同一张图 | 已实现 | `benchmarks/2026-11-29-single-loop/` |
+| 写动作暂停 + 确认回调 + TTL + 幂等重放 | 已实现 | `benchmarks/2026-11-28-confirm-*` |
+| RAG：30 条知识、双后端（hash-256 / bge-m3 1024 维）、无召回不调模型、引用编号校验 | 已实现 | hit@3 17/17、拒答 7/7、`benchmarks/2026-11-26-bge-m3/` |
+| 对话流水 `messages`：原文 + 证据（模型/token/费用/召回 id/引用率），读写共用 `thread_id` | 已实现 | `benchmarks/2026-11-29-messages/` |
+| 操作审计 `actions`：一次写操作一行，幂等键 + 部分唯一索引 | 已实现 | `benchmarks/2026-11-28-idempotent-replay/` |
+| 状态持久化：`InMemorySaver` / `AsyncPostgresSaver` 可切换 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
+| 风控链：限流 / 配额 / 预算 / 注入检测 / 模型白名单 / 熔断 | 已实现 | — |
+| 观测：首字延迟、token、费用、往返耗时写日志与指标 | 已实现 | — |
+| 前端控制台：流式渲染、确认按钮、调用详情 | 已实现 | `frontend/assets/app.js` |
+| 多租户隔离 | **未实现**：`tenant_id` 由请求带入，进程层未校验 | — |
+| 真逐 token 流式 | **未实现**：按 SSE 帧下发，但模型输出整段到达 | — |
+
+测试：`296 passed / 9 skipped`（跳过项需 `PG_TEST_DSN` 或模型密钥）。
+CI：lint / format / test / mypy / bandit / pip-audit / 密钥扫描。
 
 ## 一次请求经过什么
 
 ```
-POST /v1/chat/stream
- ├─ 参数校验       Pydantic，extra="forbid"，未登记字段直接 422
- ├─ 模板渲染       四段拼成 system prompt，缺变量报错，指纹写入 metadata
- ├─ 风控规则链     限流 → 配额 → 预算 → 注入检测 → 模型白名单，任一不过即拒（fail_closed）
- ├─ 熔断器         按 provider 记录成功/失败，打开时快速失败
- ├─ Provider       fake / openai_compat / anthropic，超时 + 指数退避重试
- └─ 计量与审计     token、费用、耗时写入日志与指标，SSE 逐块下发
+POST /v1/chat
+ ├─ 参数校验        Pydantic，extra="forbid"
+ ├─ 风控链          限流 → 配额 → 预算 → 注入检测 → 模型白名单（fail_closed）
+ ├─ 意图判定        classify_intent（规则），判「会不会改库」而不是「像不像提问」
+ ├─ 读分支          retrieve → answer：召回为空直接拒答，不花模型钱；引用编号校验后剥掉编造的
+ ├─ 写分支          draft → await_confirm：落待确认动作，返回 thread_id + confirm_question
+ ├─ 确认回调        /v1/tasks/confirm：验权限 → 验 TTL → 幂等键去重 → 执行 → 审计
+ └─ 留痕            messages（一条消息一行）+ actions（一次操作一行）+ structlog（一次请求一行）
 ```
 
-## 两个目录，分别部署
+## 关键取舍
 
-| 目录 | 内容 | 部署方式 |
+- **读写都走一张图**：读是「循环跑一轮」的退化情形。分开读能省到 0.01 ms，但检索、留痕、
+  错误处理要维护两份，且真的漏过一处（流式读分支）；合流后读 4.11 ms，换一份留痕、一处判定。
+  翻案条件是读 QPS 上千或 P99 进 1 ms。完整记录见项目目录下的决策文档 D-1。
+- **写判错的代价不对称**：读判成写只是多问一句；写判成读就是「假成功」——库没动还告诉人做了。
+  所以判据取「这一轮会不会改库」。
+- **无召回不交给模型**：本地判空直接拒答，编造编号在渲染前剥掉，不靠提示词约束。
+
+## 端口与启动
+
+| 服务 | 宿主机 | 容器内 |
 |---|---|---|
-| `backend/` | FastAPI 服务：多环境配置、统一错误信封、风控（限流/配额/预算/熔断/幂等）、LLM 网关、密钥隔离、四段式提示词模板、健康检查与 Prometheus 指标 | 独立镜像，暴露 8000 |
-| `frontend/` | 静态页面 + nginx（无 npm 构建）：流式对话、模板变量、每次调用的耗时/token/费用、调用详情 JSON | 独立镜像，暴露 80，反代 `/v1` 与 `/health` 到后端 |
-| `deploy/` | compose（本地一键起）与 k8s 清单（前后端各一套 Deployment/Service） | — |
-
-前后端是两个镜像、两个容器，**任一端可以单独回滚**，互不牵连。
-
-## 端口
-
-| 服务 | 宿主机 | 容器内 | 说明 |
-|---|---|---|---|
-| 前端 | 3000 | 80 | 浏览器访问入口 |
-| 后端 | 8080 | 8000 | 对外映射到 8080，避开宿主机 8000 上的其它服务 |
-| Redis | 6379 | 6379 | 可选用（`redis.enabled`） |
-
-## 快速开始
+| 前端 | 3000 | 80 |
+| 后端 | 8080 | 8000 |
+| Redis（可选） | 6379 | 6379 |
 
 ```bash
-cd deploy
-docker compose up --build
+cd deploy && docker compose up --build
 # 前端 http://localhost:3000
 # 后端 http://localhost:8080/health/ready
 ```
 
-后端默认 `LLM_PROVIDER=fake`，所以不配任何密钥也能完整跑通「提问 → 模板渲染 → 流式回答 → 耗时/费用」这条链路。
-
-想接真模型：在 `backend/config/local.yaml` 里把 `llm.provider` 换成 `openai_compat`（或 `anthropic`），密钥用 `secret://` 引用挂载，**不要写进镜像环境变量**。
-
-## 改代码前先看这两个文件
-
-- `backend/README.md`：后端能力清单、API 表、四段式模板的用法与工程约束
-- `frontend/README.md`：页面做什么、如何加字段（为什么两边必须同时改）
+后端默认 `LLM_PROVIDER=fake`，不配密钥即可跑通全链路。接真模型改
+`backend/config/local.yaml` 的 `llm.provider`，密钥用 `secret://` 引用挂载。
 
 ## 目录
 
 ```
 .
-├── backend/            # FastAPI 服务（详见 backend/README.md）
-│   ├── src/app/        # 配置 / 错误 / 风控 / LLM 网关 / 提示词模板 / 可观测
+├── backend/
+│   ├── src/app/        # api / agent（graph·runtime·confirm·tasks）/ store / llm / security / retrieval
 │   ├── tests/          # unit / integration / e2e / contract
 │   ├── config/         # base + local/test/staging/prod
-│   ├── docs/           # ARCHITECTURE / RUNBOOK / SECURITY / 设计要点
+│   ├── benchmarks/     # 每次改动的数字与原始证据，按日期归档
+│   ├── scripts/        # 可复现的测量与评测脚本
 │   └── Dockerfile
-├── frontend/           # 静态前端 + nginx（详见 frontend/README.md）
-│   ├── index.html
-│   ├── assets/         # app.js（无依赖 ES Module）、styles.css
-│   ├── templates/      # nginx 模板，upstream 由 BACKEND_HOST 注入
-│   └── Dockerfile
-├── deploy/
-│   ├── docker-compose.yml
-│   └── k8s/            # 后端 deployment/service + 前端 deployment/service
-└── .github/workflows/  # CI 按 backend/ 与 frontend/ 分别跑；CD 分别构建两个镜像
+├── frontend/           # 静态页面 + nginx（无 npm 构建）
+├── deploy/             # docker compose + k8s 清单
+└── .github/workflows/  # 前后端分别跑
 ```
-
-## 这套工程里值得看的三处
-
-1. **统一错误信封**：`{"ok": false, "error": {code, message, details, retryable, request_id}}`，业务异常、参数校验、风控拒绝、5xx 全部收敛到同一形状，前端只需要一种解析逻辑。
-2. **四段式提示词模板**（`backend/src/app/llm/prompts/templates.py`）：角色/任务/约束/输出格式，构造时缺段即报错；按 `name + version` 注册，指纹写进响应与审计，事后能还原「这条回答是哪版提示词产出的」。
-3. **就绪与存活分开**：`/health/live` 只证明进程活着，`/health/ready` 才代表密钥、风控、LLM 网关都初始化完成；优雅停机时先置 `ready=False` 再关资源，避免流量打到半死的实例。
 
 ## 已知边界
 
-- 工具层与多步循环尚未接入：客户状态取不到实时数据，写操作不会落库，回答只基于调用方传入的资料；
-- `frontend` 没有登录，`subject_id` 由前端固定传 `web-console`；接真实鉴权时必须由后端从令牌取，不能信前端传值；
-- k8s 清单可套用（含前端 `readOnlyRootFilesystem` 所需的三处 emptyDir），但未在真实集群验证过。
+- 存储为单文件 SQLite，`seq` 依赖写锁；迁 Postgres 需换序列与行锁语义；
+- `messages` 原文保留 90 天的策略已定口径，**清理任务未实现**；
+- 确认只支持「同意 / 拒绝」，不支持改参数后再批；
+- 认人靠已知姓名表做子串匹配，同句多名只取最早出现，重名会认错；
+- 每个只读问答也写一条 checkpoint，PG 下是真实增长，需与 `messages` 一并做保留策略；
+- 前端无登录，`subject_id` 固定传 `web-console`；接真实鉴权必须由后端从令牌取。
 
 ## License
 

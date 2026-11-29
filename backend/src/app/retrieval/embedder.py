@@ -38,8 +38,6 @@ class Embedder(Protocol):
 class HashingEmbedder:
     """字符 n-gram 哈希到固定维度，再归一化。"""
 
-    # [TUTOR-JAVA] __init__ 里的默认参数是「编译期常量」，实例化时求值一次；
-    # [TUTOR-JAVA] 不像 Java 的 final 字段必须在声明处赋值，Python 习惯写在签名里。
     def __init__(self, dim: int = 256) -> None:
         if dim <= 0:
             raise ValueError("dim 必须为正数")
@@ -53,14 +51,12 @@ class HashingEmbedder:
         if not cleaned:
             return tuple([0.0] * self.dim)
 
-        # [TUTOR-WHY] 用二元组而不是单字：单字「保」「险」区分度太低，二元组能带上词序信息。
         grams = self._grams(cleaned)
         # 累加计数到桶里（哈希桶碰撞是允许的，256 个桶装 30 条语料绰绰有余）
         buckets = [0.0] * self.dim
         for gram in grams:
             buckets[self._bucket(gram)] += 1.0
 
-        # [TUTOR-JAVA] 归一化 ≈ 把向量投影到单位圆上，之后相似度就是点积，不用再除模长。
         norm = sum(value * value for value in buckets) ** 0.5
         if norm == 0.0:
             return tuple(buckets)
@@ -78,8 +74,6 @@ class HashingEmbedder:
         return grams
 
     def _bucket(self, gram: str) -> int:
-        # [TUTOR-WHY] 用 blake2b 而不是内置 hash()：后者每个进程加盐，重启后分数会变，
-        # [TUTOR-WHY] 评测数字就不可复现了。
         digest = hashlib.blake2b(gram.encode("utf-8"), digest_size=8).digest()
         return int.from_bytes(digest, "big") % self.dim
 

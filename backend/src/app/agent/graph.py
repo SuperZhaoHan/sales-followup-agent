@@ -34,9 +34,6 @@ from app.llm.base import LLMUsage
 from app.risk.models import RiskSubject
 
 
-# [TUTOR-WHY] trace 用 Annotated + operator.add 声明成「累加字段」：
-# [TUTOR-WHY] 每个节点只返回自己那一项，LangGraph 会帮我们拼接，而不是后者覆盖前者。
-# [TUTOR-JAVA] ≈ 一个 onEach 往里 append 的累加器（List.addAll），不是每步 new 一个新 List。
 class GraphState(TypedDict, total=False):
     """图里流动的状态。``total=False`` 表示每个键都可以暂时缺席。
 
@@ -81,7 +78,6 @@ class GraphDeps:
     lookup_customer: Callable[[str], Awaitable[str]]
     retrieve_knowledge: Callable[[str], Awaitable[str]]
     commit_task: Callable[[Mapping[str, str]], Awaitable[str]]
-    # [TUTOR-WHY] 删除相关依赖默认 None：没注入就代表这项能力不存在，
     # 走到删除路径时直接报 InternalError，而不是悄悄什么都不做。
     find_task: Callable[[str], Awaitable[str | None]] | None = None
     delete_task: Callable[[str], Awaitable[None]] | None = None
@@ -124,7 +120,6 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
     """
 
     async def classify_intent_node(state: GraphState) -> dict[str, Any]:
-        # [TUTOR-JAVA] ≈ 在状态机入口做一次 route 判定，只不过判定结果写回了状态。
         intent = classify_intent(state["task"], deps.intents)
         return {
             "intent": intent.value,
@@ -216,9 +211,6 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
         }
 
     async def await_confirm_node(state: GraphState) -> dict[str, Any]:
-        # [TUTOR-WHY] interrupt() 会把整个图「冻住」并把载荷交给调用方；恢复时这个节点
-        # [TUTOR-WHY] 从头再执行一遍，interrupt 返回调用方传来的值。
-        # [TUTOR-WHY] 所以 interrupt 之前的代码必须无副作用——重复执行不能写两次库。
         action = "撤销任务" if state["intent"] == Intent.DELETE_TASK.value else "创建任务"
         decision = interrupt(
             {"question": f"确认{action}「{state['task_title']}」？", "advice": state["advice"]}
@@ -233,8 +225,6 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
         # 「落实决定」：confirmed 才写，拒绝也走这个节点，好处是「终态只有一处写」。
         if not state.get("confirmed", False):
             return {"stage": TaskStage.ABORTED.value, "trace": ["commit_task"]}
-        # [TUTOR-WHY] 幂等键要用 thread_id 参与计算，所以节点必须读 config；
-        # [TUTOR-WHY] thread_id 不在 state 里，它是「会话的身份」，由调用方持有。
         thread_id = str((config.get("configurable") or {}).get("thread_id", ""))
         if state["intent"] == Intent.DELETE_TASK.value:
             if deps.delete_task is None:
@@ -274,7 +264,6 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
 
     def route_after_draft(state: GraphState) -> str:
         # 只有「建任务」需要人工确认；纯问答问完就答，不打扰用户。
-        # [TUTOR-WHY] 判据是「这一轮有没有写动作」，不是「哪几个意图」：
         # 新增写意图只改这里一处，而不是到处补 if。
         if state["intent"] in WRITE_INTENTS:
             return "confirm"

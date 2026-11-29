@@ -36,10 +36,7 @@ class Hit:
 
 
 class VectorStore(Protocol):
-    """存储后端的接口契约：两条实现必须同签名，否则换后端就是换语义。
-
-    [TUTOR-JAVA] 相当于 interface，只有方法签名，没有实现。
-    """
+    """存储后端的接口契约：两条实现必须同签名，否则换后端就是换语义。"""
 
     def __len__(self) -> int: ...
 
@@ -108,13 +105,10 @@ class MemoryVectorStore:
             raise ValueError("top_k 必须为正数")
         scored: list[Hit] = []
         for chunk, stored in zip(self._chunks, self._vectors, strict=True):
-            # [TUTOR-WHY] 租户过滤放在打分之前：先算完再筛，等于把别家的内容算进了候选池，
-            # [TUTOR-WHY] 一旦有人把 top_k 当断点用，就会漏。
             if chunk.tenant_id != tenant_id:
                 continue
             score = _dot(vector, stored)
             scored.append(Hit(chunk=chunk, score=score))
-        # [TUTOR-JAVA] sorted(..., key=...) ≈ 传入 Comparator；reverse=True 就是从大到小。
         scored.sort(key=lambda hit: hit.score, reverse=True)
         return tuple(scored[:top_k])
 

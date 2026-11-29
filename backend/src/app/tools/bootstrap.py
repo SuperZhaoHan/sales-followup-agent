@@ -88,7 +88,6 @@ def refusal_text_from(pack: DomainPack) -> str | None:
 
 
 def _optional_refusal(pack: DomainPack) -> dict[str, str]:
-    # [TUTOR-WHY] 没配就不传，交给工具用默认文案：不把 None 传进去让下游判断
     text = refusal_text_from(pack)
     return {"refusal_text": text} if text else {}
 
@@ -123,7 +122,6 @@ def register_domain_tools(
     existing = {tool.name for tool in list_tools()}
     effective = min_score_from(pack, min_score)
     for tool in build_toolset(pack, store, retriever, min_score=effective):
-        # [TUTOR-WHY] 重复登记跳过，而不是报错：测试里会反复建 app
         if tool.name not in existing:
             register(tool)
             existing.add(tool.name)

@@ -17,8 +17,6 @@ from app.tools.base import Tool
 
 
 class CustomerProfileArgs(BaseModel):
-    # [TUTOR-JAVA] extra="forbid" ≈ Jackson 的 FAIL_ON_UNKNOWN_PROPERTIES：
-    # [TUTOR-JAVA] 模型多传一个 customerName 之类的字段时直接报错，而不是静默丢掉。
     model_config = ConfigDict(extra="forbid")
 
     customer_name: str = Field(
@@ -32,8 +30,6 @@ def build_customer_profile_tool(store: CustomerStore) -> Tool:
     """把 store 闭包进 handler，注册表里只留一个 Tool 对象。"""
 
     async def handler(args: CustomerProfileArgs) -> str:
-        # [TUTOR-JAVA] asyncio.to_thread ≈ 把这次阻塞调用丢到线程池执行，等价于
-        # [TUTOR-JAVA] CompletableFuture.supplyAsync(...)，避免 sqlite 的同步 I/O 卡住事件循环。
         contact, assets = await asyncio.to_thread(_load, store, args.customer_name)
         return render(customer_name=args.customer_name, contact=contact, assets=assets)
 
@@ -57,7 +53,6 @@ def _load(store: CustomerStore, name: str) -> tuple[Contact | None, tuple[Asset,
 
 def render(*, customer_name: str, contact: Contact | None, assets: tuple[Asset, ...]) -> str:
     if contact is None:
-        # [TUTOR-WHY] 不列库里有谁：把名单回给模型等于把通讯录整本喂进提示词
         return f"未找到客户：{customer_name}。请确认姓名与 CRM 登记一致（本工具不做模糊匹配）。"
 
     lines = [
@@ -77,6 +72,5 @@ def render(*, customer_name: str, contact: Contact | None, assets: tuple[Asset, 
     return "\n".join(lines)
 
 
-# [TUTOR-WHY] 金额用「分」存整数再除：浮点存钱会丢精度，Java 里用 BigDecimal 是同一件事
 def _money(cents: int) -> str:
     return f"{cents / 100:,.0f} 元"

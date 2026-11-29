@@ -50,7 +50,6 @@ def load_chunks(path: str | Path) -> tuple[Chunk, ...]:
         )
     ids = [chunk.id for chunk in chunks]
     if len(ids) != len(set(ids)):
-        # [TUTOR-WHY] id 重复是致命的：引用编号靠它反查，重了之后「第 3 条引用」指哪条说不清
         duplicated = sorted({chunk_id for chunk_id in ids if ids.count(chunk_id) > 1})
         raise ValidationError("语料 id 重复", details={"ids": duplicated})
     return tuple(chunks)
@@ -99,7 +98,6 @@ class Retriever:
     def size(self) -> int:
         return len(self._store)
 
-    # [TUTOR-WHY] 标题拼进向量里：客户说「重疾」时，标题「重疾险等待期」能补上字面匹配的分
     def index(self, chunks: Sequence[Chunk]) -> int:
         """全量重算：条数不变也照样算一遍向量。评测/脚本/测试用，启动路径不用它。"""
         texts = [embed_text(chunk.title, chunk.text) for chunk in chunks]
@@ -174,7 +172,6 @@ class Retriever:
     ) -> tuple[Hit, ...]:
         query = query.strip()
         if not query:
-            # [TUTOR-WHY] 空问题不返回「最像的几条」：那等于随机推荐，模型会当成证据用
             raise ValidationError("检索问题不能为空", details={"field": "query"})
         hits = self._store.search(self._embedder.embed(query), top_k=top_k, tenant_id=tenant_id)
         return tuple(hit for hit in hits if hit.score >= min_score)

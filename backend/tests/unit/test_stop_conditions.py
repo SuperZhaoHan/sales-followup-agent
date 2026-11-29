@@ -116,7 +116,7 @@ def test_limits_reject_non_positive_values(max_steps: int) -> None:
 
 
 async def test_partial_result_is_json_serializable_with_missing() -> None:
-    """阶段 0.4：半成品结果要能直接塞进响应体，不能让序列化抛 500。"""
+    """半成品结果要能直接塞进响应体，不能让序列化抛 500。"""
 
     planner = ConstantPlanner(make_decision(action="customer_profile"))
     result = await run_agent(

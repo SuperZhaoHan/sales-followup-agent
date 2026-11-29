@@ -137,8 +137,6 @@ async def confirm_task(
 
     if age > ttl_seconds:
         # 超时的处置是「拒绝」，不是「等等再说」：人可能早就走了
-        # [TUTOR-WHY] 只返回 409 不给线程收尾，interrupt 会永远挂在 checkpointer 里：
-        # [TUTOR-WHY] 列表页一直显示「待确认」、人反复点、对账数字虚高。
         # 所以照样 resume(False)：走「拒绝」分支到终态，interrupt 自然清空，且不会写任务。
         final = await graph.ainvoke(resume(False), config)
         if final.get("stage") == "committed":
@@ -147,7 +145,6 @@ async def confirm_task(
                 "超时拒绝分支产生了任务，resume(False) 语义已损坏",
                 details={"thread_id": thread_id},
             )
-        # [TUTOR-WHY] 结论在动作成功之后才落库：先记结果再执行，一旦执行失败，
         # 重放就会永远拿一个"没发生过的成功"。
         store.save_decision(
             thread_id=thread_id,

@@ -50,7 +50,6 @@ async def create_summary(
     )
 
     if llm_request is None:
-        # [TUTOR-WHY] 查无此人就走这条路：不打模型，usage 全 0，上游一眼能看出来
         logger.info("summary_customer_not_found", customer_name=payload.customer_name)
         return SummaryEnvelope(
             data=SummaryResponse(
@@ -77,7 +76,6 @@ async def create_summary(
     )
     response = await gateway.complete(llm_request, subject)
 
-    # [TUTOR-WHY] 反查放在模型返回之后、响应组装之前：引用判定只依赖 facts，不依赖模型自述
     catalog = build_catalog(brief.facts)
     citations, traceable_rate = resolve_citations(response.text, catalog)
 

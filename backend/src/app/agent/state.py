@@ -138,7 +138,7 @@ class AgentResult:
         return self.stop_reason is StopReason.DONE
 
     def to_dict(self) -> dict[str, Any]:
-        """接口响应用的形状。``partial`` 与 ``missing`` 在阶段 0.4 就要有。"""
+        """接口响应用的形状：``partial`` 与 ``missing`` 让"跑到一半被刹车"也能安全返回。"""
 
         return {
             "ok": self.ok,

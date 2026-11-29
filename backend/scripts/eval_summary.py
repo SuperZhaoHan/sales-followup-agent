@@ -3,7 +3,7 @@
 跑法：
 - 只跑数字（不落盘）：``.venv/bin/python scripts/eval_summary.py``
 - 多轮 + 落盘证据：``.venv/bin/python scripts/eval_summary.py --rounds 8 --dump``
-  产出 ``backend/reports/<日期>-<模型>/``：index.md（总表）、issues.md（问题句）、
+  产出 ``backend/benchmarks/<日期>-<模型>/``：index.md（总表）、issues.md（问题句）、
   raw-<客户>-<轮>.json（每份响应的原文与 facts，谁都能重判）。
 
 口径说明（必须和数字一起讲）：
@@ -165,7 +165,7 @@ def _write_report(runs: list[dict], retrieval: dict[str, str], provider: str, mo
 def main() -> None:
     parser = argparse.ArgumentParser(description="摘要/检索/拒答三组评测")
     parser.add_argument("--rounds", type=int, default=3, help="跑几轮，每轮 4 位客户")
-    parser.add_argument("--dump", action="store_true", help="把原文与问题句子落盘到 reports/")
+    parser.add_argument("--dump", action="store_true", help="把原文与问题句子落盘到 benchmarks/")
     args = parser.parse_args()
 
     settings = load_config()

@@ -147,9 +147,7 @@ class CustomerStore:
 
     def __init__(self, path: str | Path) -> None:
         self._path = str(path)
-        # [TUTOR-JAVA] check_same_thread=False ≈ 允许跨线程复用连接，代价是串行化得自己负责
         self._conn: sqlite3.Connection | None = None
-        # [TUTOR-JAVA] 一把对象锁 ≈ synchronized 的粗粒度版本：串行化所有写，简单但损失并发
         self._lock = threading.Lock()
 
     def open(self) -> CustomerStore:
@@ -212,7 +210,6 @@ class CustomerStore:
                     (
                         row["id"],
                         row["name"],
-                        # [TUTOR-WHY] 脱敏放在写入边界而不是读出时：库文件被拿走时不该是明文
                         mask_pii(str(row["phone"])),
                         mask_pii(str(row["id_card"])),
                         row["advisor"],
@@ -261,7 +258,6 @@ class CustomerStore:
         self._update("assets", "status", status, asset_id)
 
     def _update(self, table: str, column: str, value: str, row_id: str) -> None:
-        # [TUTOR-WHY] 表和列都走白名单：更新语句一旦允许拼接，注入的入口就开了
         query = _UPDATES.get((table, column))
         if query is None:
             raise ValidationError(
@@ -271,7 +267,6 @@ class CustomerStore:
         with self._lock:
             cursor = self.conn.execute(query, (value, row_id))
             self.conn.commit()
-        # [TUTOR-WHY] 行不存在就报错，不静默成功：否则「改库」这一步失败了却看起来成功了
         if cursor.rowcount == 0:
             raise ValidationError(
                 f"要更新的行不存在：{row_id}",
@@ -383,7 +378,6 @@ class CustomerStore:
     ) -> tuple[Task, ...]:
         """默认不返回已删除的任务：列表页给人看的，不该出现撤回的行。"""
 
-        # [TUTOR-WHY] 四条 SQL 分开写死，不拼字符串：拼出来的 WHERE 一旦掺进变量，
         # 静态扫描（bandit B608）和 code review 都得替你紧张一次；
         # 这里条件只有「有没有客户名 × 要不要含已删」四种，穷举比拼接更安全也更好读。
         if customer_name is None and include_deleted:
@@ -550,7 +544,6 @@ class CustomerStore:
             rows = self.conn.execute(
                 "SELECT * FROM actions WHERE thread_id = ? ORDER BY created_at", (thread_id,)
             ).fetchall()
-        # [TUTOR-WHY] sqlite3.Row 直接 dict() 才是「列名 → 值」；
         # 用 `for key in row` 迭代出来是**值**，会拿值当键（改一次就踩这个坑）。
         return tuple(dict(row) for row in rows)
 
@@ -560,8 +553,6 @@ class CustomerStore:
 
     def raw_rows(self, table: str) -> Iterable[sqlite3.Row]:
         """原样返回表里的行——只给测试用。"""
-        # [TUTOR-WHY] 生产路径不许读它：绕过脱敏只需要一次「顺手查一下原始表」。
-        # [TUTOR-WHY] 表名走白名单字典，不做字符串插值：拼接 SQL 是注入的入门姿势，静态扫描会拦。
         query = _RAW_QUERIES.get(table)
         if query is None:
             raise ValidationError(

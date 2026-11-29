@@ -31,7 +31,6 @@ def build_summary_request(
     """装配请求。查不到客户时返回 ``None``：调用方据此跳过模型调用、token 花 0。"""
     if not brief.found:
         return None
-    # [TUTOR-WHY] 用 pack.entry 而不是硬编码模板名：换行业只换 pack，代码不改
     system = pack.entry.render(brief.variables())
     return LLMRequest(
         messages=(LLMMessage(role="user", content=SUMMARY_INSTRUCTION),),

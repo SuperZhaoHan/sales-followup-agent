@@ -21,7 +21,6 @@ _SENTENCE_SPLIT = re.compile(r"[。！？\n]")
 def normalize(year: str, month: str, day: str) -> str | None:
     """把年月日归一成 ISO；不存在的日期（2 月 30 日）返回 None 而不是报错。
 
-    [TUTOR-WHY] 用 datetime.date 兜底而不是自己做范围判断：闰年、大小月它都管，
     自己写 `month <= 12 and day <= 31` 会把 2 月 30 日放过去。
     """
     try:

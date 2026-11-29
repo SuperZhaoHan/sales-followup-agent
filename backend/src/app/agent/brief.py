@@ -71,7 +71,6 @@ def build_brief(
         return Brief(
             customer_name=customer_name, found=False, profile="", assets="", history="", facts=()
         )
-    # [TUTOR-WHY] 每次调用都现查库：不缓存、不记忆。库改了，下一次就是新答案
     assets = store.list_assets(contact.id)
     shown, omitted = split_assets(assets, max_assets)
     return Brief(
@@ -104,17 +103,14 @@ def _priority(asset: Asset) -> tuple[int, str, str]:
 
 
 def _profile(contact: Contact) -> str:
-    # [TUTOR-WHY] 顾问也要带上：换人跟进时销售得知道跟谁对账
     return f"客户：{contact.name}（{contact.id}）；负责顾问：{contact.advisor}"
 
 
 def _history(contact: Contact) -> str:
-    # [TUTOR-WHY] 空日期说「无记录」，不留空白：模型爱把空白补成一句话
     return f"最近互动：{contact.last_interaction_at or '无记录'}"
 
 
 def _assets(assets: tuple[Asset, ...], omitted: int = 0) -> str:
-    # [TUTOR-WHY] 没有资产是有此人但没保单，和「查无此人」必须分开说
     if not assets:
         return "持有资产：无记录"
     lines = [f"持有资产 {len(assets) + omitted} 条："]
@@ -123,7 +119,6 @@ def _assets(assets: tuple[Asset, ...], omitted: int = 0) -> str:
             f"{index}. {asset.product}｜状态：{asset.status}｜"
             f"到期：{asset.expires_at or '无记录'}｜年缴：{_yuan(asset.premium_cents)}"
         )
-    # [TUTOR-WHY] 裁掉的部分只给条数：说「还有 3 条」能让销售知道要翻库，比假装只有 5 条安全
     if omitted:
         lines.append(f"（另有 {omitted} 条未显示，已按到期日排序）")
     return "\n".join(lines)
@@ -142,7 +137,6 @@ def _facts(contact: Contact, assets: tuple[Asset, ...]) -> tuple[str, ...]:
 
 
 def _yuan(cents: int) -> str:
-    # [TUTOR-WHY] 金额用「分」存整数再除：浮点存钱会丢精度，Java 里用 BigDecimal 同理
     return f"{cents / 100:,.0f} 元"
 
 

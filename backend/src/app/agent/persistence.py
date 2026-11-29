@@ -29,8 +29,6 @@ from app.agent.state import TaskStage
 
 THREAD_TABLE = "agent_threads"
 
-# [TUTOR-WHY] 只有 id、业务键、状态、最后节点、过期时间、更新时间。
-# [TUTOR-WHY] 故意没有 state 列：有它就会有人往里写，写了就分不出谁是事实源。
 _THREAD_DDL = """
 CREATE TABLE IF NOT EXISTS {table} (
     thread_id     text PRIMARY KEY,
@@ -80,17 +78,11 @@ async def open_checkpointer(
 ) -> tuple[AsyncPostgresSaver, AsyncConnectionPool]:
     """开一个带连接池的异步 checkpointer，并保证表结构就绪。
 
-    [TUTOR-WHY] 为什么是异步版本：FastAPI 的请求协程是 async 的，图用 ``ainvoke`` 跑；
-    [TUTOR-WHY] 同步 ``PostgresSaver`` 在异步路径上会直接抛 ``NotImplementedError``
-    [TUTOR-WHY] （它没实现 ``aget_tuple``）——这不是配置问题，是版本给的硬限制。
 
     ``setup()`` 是幂等的（内部按 migration 版本判断），每次启动跑一次安全，
     代价是一条 SELECT，不是建表。
     """
 
-    # [TUTOR-WHY] 必须 autocommit：setup() 里有一条 ``CREATE INDEX CONCURRENTLY``，
-    # [TUTOR-WHY] 它不允许跑在事务块里，默认的「隐式事务」会让启动直接报
-    # [TUTOR-WHY] ``ActiveSqlTransaction``。
     pool = AsyncConnectionPool(
         dsn,
         min_size=1,
@@ -99,8 +91,6 @@ async def open_checkpointer(
         kwargs={"autocommit": True},
     )
     await pool.open()
-    # [TUTOR-WHY] 3.2.1 的构造签名标注写的是「单个连接」，实现却接受连接池；
-    # [TUTOR-WHY] 这里显式 ignore，是不想在类型上撒谎成「真传了一个连接」。
     saver = AsyncPostgresSaver(pool)  # type: ignore[arg-type]
     await saver.setup()
     return saver, pool
@@ -147,8 +137,6 @@ class ThreadIndex:
 
     async def ensure_schema(self) -> None:
         async with self.conn.cursor() as cur:
-            # [TUTOR-WHY] 表名是模块常量、不来自请求，bandit 对「常量 .format」不报 B608；
-            # [TUTOR-WHY] 别照着别处习惯先加 nosec——多余的那条会反过来告警。
             await cur.execute(_THREAD_DDL.format(table=THREAD_TABLE))
         await self.conn.commit()
 

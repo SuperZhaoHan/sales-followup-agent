@@ -38,7 +38,6 @@ class CreateTaskArgs(BaseModel):
 
 def build_create_task_tool(store: CustomerStore) -> Tool:
     async def handler(args: CreateTaskArgs) -> str:
-        # [TUTOR-JAVA] asyncio.to_thread ≈ 把阻塞的 sqlite 写丢到线程池，等价于 supplyAsync。
         task = await asyncio.to_thread(
             store.add_task,
             customer_name=args.customer_name,
@@ -57,6 +56,5 @@ def build_create_task_tool(store: CustomerStore) -> Tool:
         args_schema=CreateTaskArgs,
         handler=handler,
         is_write=True,
-        # [TUTOR-WHY] 幂等的根在存储层（派生 id + UNIQUE + INSERT OR IGNORE），工具层只是入口。
         idempotent=True,
     )
