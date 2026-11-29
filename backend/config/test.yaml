@@ -24,3 +24,7 @@ observability:
 
 app:
   store_path: ":memory:"
+
+agent:
+  # 测试里把阈值压低：几轮就能触发压缩，不用真的聊 11 轮
+  max_history_turns: 2

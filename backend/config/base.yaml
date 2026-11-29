@@ -90,6 +90,8 @@ agent:
   confirm_ttl_seconds: 300
   # checkpointer 的 PG 连接串；空 = 内存 saver（只适合本地/CI）
   checkpoint_dsn: null
+  # 会话记忆：最近 5 轮留原文，更早的压成槽位；0 = 关闭压缩
+  max_history_turns: 5
 
 risk:
   enabled: true

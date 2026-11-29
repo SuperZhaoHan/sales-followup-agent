@@ -272,8 +272,18 @@ def build_graph(
             subject = RiskSubject(subject_id="anonymous")
         # 闲聊不检索：问了也召不回东西，白花一次检索
         use_knowledge = state["intent"] != Intent.CHITCHAT.value
+        # 会话记忆走 configurable：state 会被 checkpoint 存档，历史每轮都变，存进去只会变胖
+        configurable = config.get("configurable") or {}
+        history = configurable.get("history") or ()
+        memory = str(configurable.get("memory") or "")
+        customer = str(state.get("customer") or "")
         result = await deps.answer_question(
-            state["task"], use_knowledge=use_knowledge, subject=subject
+            state["task"],
+            use_knowledge=use_knowledge,
+            subject=subject,
+            history=history,
+            memory=memory,
+            customer=customer,
         )
         usage = result.response.usage if result.response else LLMUsage()
         return {

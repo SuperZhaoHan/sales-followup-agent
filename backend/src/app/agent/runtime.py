@@ -14,10 +14,18 @@ from typing import Any, Literal
 import structlog
 
 from app.agent.confirm import ConfirmOutcome, confirm_task
+from app.agent.customer_match import extract_customer_name
 from app.agent.graph import GraphDeps, build_graph, new_trace_id, thread_config
 from app.agent.knowledge_answer import answer_plain, answer_with_knowledge
+from app.agent.memory import (
+    MemorySlots,
+    SessionMemory,
+    history_for_prompt,
+    render_memory_block,
+)
 from app.agent.persistence import open_checkpointer
 from app.agent.tasks import make_committer
+from app.llm.base import LLMMessage, LLMRequest
 from app.llm.gateway import LLMGateway
 from app.retrieval.retriever import Retriever
 from app.risk.models import RiskSubject
@@ -79,6 +87,7 @@ class AgentRuntime:
     store: CustomerStore
     ttl_seconds: int
     saver_kind: str
+    memory: SessionMemory | None = None
     _closer: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
 
     async def start(
@@ -133,9 +142,18 @@ class AgentRuntime:
         读和写共用一条轨迹、同一份 thread_id、同一套留痕。
         """
         trace_id = new_trace_id()
-        result = await self.graph.ainvoke(
-            {"task": question}, thread_config(thread_id, subject=subject, trace_id=trace_id)
-        )
+        history, memory_text = await self._load_memory(thread_id)
+        config = thread_config(thread_id, subject=subject, trace_id=trace_id)
+        configurable = config.setdefault("configurable", {})
+        configurable["history"] = history
+        configurable["memory"] = memory_text
+        payload: dict[str, Any] = {"task": question}
+        # 读路径也要认人：「张伟的保单什么时候到期」不认人，就去不了查档节点
+        names = await asyncio.to_thread(self.store.list_contact_names)
+        matched = extract_customer_name(question, names)
+        if matched:
+            payload["customer_name"] = matched
+        result = await self.graph.ainvoke(payload, config)
         values = dict(result or {})
         return AskOutcome(
             status="completed",
@@ -156,6 +174,25 @@ class AgentRuntime:
             usage_cost=float(values.get("usage_cost", 0.0)),
         )
 
+    async def _load_memory(self, thread_id: str) -> tuple[tuple[LLMMessage, ...], str]:
+        """读历史 → 该压就压 → 返回「最近 N 轮原文 + 记忆块」。
+
+        压缩失败只会少一点上下文，不会让这一轮答不出来：``maybe_compress`` 内部已兜底。
+        """
+        if self.memory is None:
+            return (), ""
+        messages = await asyncio.to_thread(self.store.list_messages, thread_id)
+        slots = await self.memory.maybe_compress(thread_id, messages)
+        recent = history_for_prompt(messages, slots, max_turns=self.memory.max_turns)
+        history = tuple(
+            LLMMessage(
+                role="user" if message.role == "user" else "assistant", content=message.content
+            )
+            for message in recent
+            if message.role in ("user", "assistant")
+        )
+        return history, render_memory_block(slots)
+
     async def confirm(self, thread_id: str, approved: bool) -> ConfirmOutcome:
         return await confirm_task(
             self.graph,
@@ -172,11 +209,17 @@ class AgentRuntime:
             self._closer = None
 
 
-def _customer_text(contact: Any) -> str:
-    return (
-        f"{contact.name}｜顾问 {contact.advisor}｜"
-        f"最近互动 {contact.last_interaction_at or '无记录'}"
-    )
+def _customer_text(contact: Any, assets: Any = ()) -> str:
+    """查档输出：联系人 + 持有资产。到期日在这里，不在知识库——少了这段，问「保单到期」只能拒答。"""
+
+    last = contact.last_interaction_at or "无记录"
+    lines = [f"{contact.name}｜顾问 {contact.advisor}｜最近互动 {last}"]
+    for asset in assets:
+        lines.append(
+            f"- {asset.product}｜{asset.status}｜到期 {asset.expires_at}"
+            f"｜年缴 {asset.premium_cents / 100:.0f} 元"
+        )
+    return "\n".join(lines)
 
 
 async def build_agent_runtime(
@@ -190,6 +233,7 @@ async def build_agent_runtime(
     max_tokens: int,
     min_score: float = 0.0,
     intents: dict[str, tuple[str, ...]] | None = None,
+    max_history_turns: int = 5,
 ) -> AgentRuntime:
     """装配运行时。``checkpoint_dsn`` 为空时退回内存 saver，并在日志里明说。"""
 
@@ -215,7 +259,8 @@ async def build_agent_runtime(
         contact = await asyncio.to_thread(store.find_contact, name)
         if contact is None:
             return f"未查到客户：{name}"
-        return _customer_text(contact)
+        assets = await asyncio.to_thread(store.list_assets, contact.id)
+        return _customer_text(contact, assets)
 
     async def retrieve_knowledge(query: str) -> str:
         hits = await asyncio.to_thread(retriever.search, query, top_k=3, min_score=min_score)
@@ -225,7 +270,15 @@ async def build_agent_runtime(
             f"[K{index}] {hit.chunk.title}：{hit.chunk.text}" for index, hit in enumerate(hits, 1)
         )
 
-    async def answer_question(question: str, *, use_knowledge: bool, subject: RiskSubject) -> Any:
+    async def answer_question(
+        question: str,
+        *,
+        use_knowledge: bool,
+        subject: RiskSubject,
+        history: tuple[LLMMessage, ...] = (),
+        memory: str = "",
+        customer: str = "",
+    ) -> Any:
         """读路径的全部业务决定都在这里：查不查、查不到说什么、引用怎么校验。"""
         if not use_knowledge:
             return await answer_plain(
@@ -234,6 +287,8 @@ async def build_agent_runtime(
                 subject=subject,
                 model=model,
                 max_tokens=max_tokens,
+                history=history,
+                memory=memory,
             )
         return await answer_with_knowledge(
             question=question,
@@ -244,7 +299,40 @@ async def build_agent_runtime(
             max_tokens=max_tokens,
             min_score=min_score,
             tenant_id=subject.tenant_id or "default",
+            history=history,
+            memory=memory,
+            customer=customer,
         )
+
+    async def summarize_history(
+        messages: tuple[Any, ...], previous: MemorySlots
+    ) -> tuple[str, int, int]:
+        """把旧对话压成槽位 JSON。**只输出 JSON**：解析失败会退回规则抽取。"""
+        transcript = "\n".join(
+            f"{'客户' if message.role == 'user' else '助手'}：{message.content}"
+            for message in messages
+        )
+        prompt = (
+            "把下面这段销售对话压成结构化槽位，只输出 JSON：\n"
+            '{"customer": "", "policies": [], "budget": "", "objections": [], '
+            '"decisions": [], "next_step": ""}\n'
+            "规则：只保留对话里明确出现过的事实，不推断、不补全；"
+            "对话里出现过的日期、金额、比例必须原样保留（含年份）；"
+            "policies 每项写成「产品（状态，到期日）」，状态与到期日不知道就省略；"
+            "decisions 每条写成「动作：原因」——只写「已拒绝」等于把原因丢了；"
+            "next_step 写接下来要做什么，多个要点用分号隔开；"
+            "没提到的字段留空字符串或空数组。\n\n"
+            f"已知槽位（可延续）：{previous.to_json()}\n\n对话：\n{transcript}"
+        )
+        request = LLMRequest(
+            messages=(LLMMessage(role="user", content=prompt),),
+            model=model,
+            max_tokens=400,
+            temperature=0.0,
+            system="你是会话压缩器，只输出紧凑 JSON，不要解释。",
+        )
+        response = await gateway.complete(request, RiskSubject(subject_id="memory-compressor"))
+        return response.text, response.usage.input_tokens, response.usage.output_tokens
 
     async def find_task(customer_name: str) -> str | None:
         task = await asyncio.to_thread(store.find_open_task, customer_name)
@@ -265,10 +353,18 @@ async def build_agent_runtime(
         answer_question=answer_question,
         intents=intents,
     )
+    names = await asyncio.to_thread(store.list_contact_names)
+    memory = SessionMemory(
+        store=store,
+        max_turns=max_history_turns,
+        summarizer=summarize_history,
+        names=names,
+    )
     return AgentRuntime(
         graph=build_graph(deps, checkpointer=saver, recorder=store.record_run),
         store=store,
         ttl_seconds=ttl_seconds,
         saver_kind=saver_kind,
+        memory=memory,
         _closer=closer,
     )

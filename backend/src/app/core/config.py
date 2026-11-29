@@ -202,6 +202,8 @@ class AgentConfig(BaseModel):
     # 确认窗口：超过就默认拒绝（人可能走开了，放着不动比误确认安全）
     confirm_ttl_seconds: int = Field(default=300, ge=1)
     checkpoint_dsn: str | None = None
+    # 会话记忆：最近 N 轮留原文，更早的压成槽位；0 = 关闭（每轮都带全量历史，别这么配）
+    max_history_turns: int = Field(default=5, ge=0, le=50)
 
 
 class RedisConfig(BaseModel):

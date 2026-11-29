@@ -76,18 +76,24 @@ async def answer_plain(
     max_tokens: int,
     temperature: float | None = None,
     system: str | None = None,
+    history: tuple[LLMMessage, ...] = (),
+    memory: str = "",
 ) -> KnowledgeAnswer:
     """不检索的直答：闲聊与「问能力边界」这类问题用它。
 
     它和 ``answer_with_knowledge`` 返回同一个类型：图里只认一种产出，
     否则「有没有检索」会变成两种返回形状，下游要写两套分支。
     """
+    system_text = system or PLAIN_SYSTEM
+    if memory:
+        # 记忆块放在最前面：模型先知道「之前发生了什么」，再看这一句
+        system_text = memory + "\n\n" + system_text
     request = LLMRequest(
-        messages=(LLMMessage(role="user", content=question),),
+        messages=history + (LLMMessage(role="user", content=question),),
         model=model,
         max_tokens=max_tokens,
         temperature=temperature,
-        system=system or PLAIN_SYSTEM,
+        system=system_text,
     )
     response = await gateway.complete(request, subject)
     return KnowledgeAnswer(
@@ -100,6 +106,12 @@ async def answer_plain(
         dropped_labels=(),
         response=response,
     )
+
+
+def render_customer_block(text: str) -> str:
+    """客户档案块。查档路径的「依据」在这里，不在知识库。"""
+
+    return "【客户档案】\n" + text
 
 
 def render_knowledge_block(hits: tuple[Hit, ...]) -> str:
@@ -118,12 +130,22 @@ def build_knowledge_request(
     model: str,
     max_tokens: int,
     temperature: float | None = None,
+    history: tuple[LLMMessage, ...] = (),
+    memory: str = "",
+    customer: str = "",
 ) -> LLMRequest:
-    """装配请求。调用方必须先确认 ``hits`` 非空——空召回不该走到这里。"""
+    """装配请求。``hits`` 为空但 ``customer`` 非空时也能装配：查档问题靠档案作答。"""
+    system_text = SYSTEM_INSTRUCTION
+    if memory:
+        system_text = memory + "\n\n" + system_text
+    if customer:
+        system_text = system_text + "\n" + render_customer_block(customer)
+    if hits:
+        system_text = system_text + "\n" + render_knowledge_block(hits)
     return LLMRequest(
-        messages=(LLMMessage(role="user", content=question),),
+        messages=history + (LLMMessage(role="user", content=question),),
         model=model,
-        system=SYSTEM_INSTRUCTION + "\n" + render_knowledge_block(hits),
+        system=system_text,
         max_tokens=max_tokens,
         temperature=temperature,
         # 审计里能还原「这条回答当时看到的是哪几个 chunk、最高分多少」
@@ -170,10 +192,17 @@ async def answer_with_knowledge(
     top_k: int = 3,
     tenant_id: str = "default",
     refusal_text: str | None = None,
+    history: tuple[LLMMessage, ...] = (),
+    memory: str = "",
+    customer: str = "",
 ) -> KnowledgeAnswer:
-    """一次完整的「检索 → 生成 → 校验」。空召回是一等公民，不是异常。"""
+    """一次完整的「检索 → 生成 → 校验」。空召回是一等公民，不是异常。
+
+    唯一的例外：查档路径（``customer`` 非空）——依据在档案里，不在知识库，
+    这时空召回不该拒答，否则「问客户保单」永远答不出来。
+    """
     hits = retriever.search(question, top_k=top_k, tenant_id=tenant_id, min_score=min_score)
-    if not hits:
+    if not hits and not customer:
         text = (refusal_text or DEFAULT_ANSWER_REFUSAL).format(query=question, min_score=min_score)
         return KnowledgeAnswer(
             text=text.strip(),
@@ -187,7 +216,14 @@ async def answer_with_knowledge(
 
     catalog = build_catalog((), tuple((hit.chunk.id, hit.chunk.text) for hit in hits))
     request = build_knowledge_request(
-        question, hits, model=model, max_tokens=max_tokens, temperature=temperature
+        question,
+        hits,
+        model=model,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        history=history,
+        memory=memory,
+        customer=customer,
     )
     response = await gateway.complete(request, subject)
     cleaned, dropped = drop_unresolved(response.text, catalog)

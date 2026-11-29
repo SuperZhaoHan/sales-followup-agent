@@ -104,6 +104,13 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_runs_trace ON runs(trace_id, seq);
+CREATE TABLE IF NOT EXISTS thread_memory (
+    thread_id TEXT PRIMARY KEY,
+    slots TEXT NOT NULL,
+    covered_seq INTEGER NOT NULL DEFAULT 0,
+    chars_covered INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 """
 
 # 白名单：表名/列名不参与 SQL 拼接，静态扫描（bandit B608）也不会报
@@ -187,6 +194,20 @@ class Message:
     meta: dict[str, object]
     tenant_id: str | None
     created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadMemory:
+    """一段会话的压缩记忆：槽位 JSON + 已被压缩覆盖到的消息 seq。
+
+    ``covered_seq`` 是水位线：小于等于它的消息不再进 prompt，但原文一行没删。
+    """
+
+    thread_id: str
+    slots: str
+    covered_seq: int
+    chars_covered: int
+    updated_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -719,6 +740,49 @@ class CustomerStore:
     def count_actions(self) -> int:
         row = self._execute("SELECT count(*) AS count FROM actions").fetchone()
         return int(row["count"]) if row else 0
+
+    # ------------------------------------------------------------------ 会话记忆
+
+    def save_thread_memory(
+        self,
+        *,
+        thread_id: str,
+        slots: str,
+        covered_seq: int,
+        chars_covered: int = 0,
+        updated_at: str | None = None,
+    ) -> ThreadMemory:
+        """覆盖写一段会话的记忆。同一个 thread 只留最新一份，历史版本靠原文兜底。"""
+
+        if not thread_id.strip():
+            raise ValidationError("thread_id 不能为空", details={"field": "thread_id"})
+        stamp = updated_at or datetime.now(UTC).isoformat(timespec="seconds")
+        self._execute(
+            "INSERT INTO thread_memory (thread_id, slots, covered_seq, chars_covered, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (thread_id) DO UPDATE SET slots = EXCLUDED.slots, "
+            "covered_seq = EXCLUDED.covered_seq, chars_covered = EXCLUDED.chars_covered, "
+            "updated_at = EXCLUDED.updated_at",
+            (thread_id, slots, covered_seq, chars_covered, stamp),
+        )
+        memory = self.get_thread_memory(thread_id)
+        if memory is None:
+            raise ValidationError("记忆写入后查不到", details={"thread_id": thread_id})
+        return memory
+
+    def get_thread_memory(self, thread_id: str) -> ThreadMemory | None:
+        row = self._execute(
+            "SELECT * FROM thread_memory WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return ThreadMemory(
+            thread_id=str(row["thread_id"]),
+            slots=str(row["slots"]),
+            covered_seq=int(row["covered_seq"]),
+            chars_covered=int(row["chars_covered"]),
+            updated_at=str(row["updated_at"]),
+        )
 
     def record_run(
         self,

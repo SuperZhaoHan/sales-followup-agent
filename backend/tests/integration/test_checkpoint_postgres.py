@@ -53,7 +53,14 @@ class RecordingDeps:
         return f"task-{len(self.commits)}"
 
     async def answer_question(
-        self, question: str, *, use_knowledge: bool, subject: object
+        self,
+        question: str,
+        *,
+        use_knowledge: bool,
+        subject: object,
+        history: object = (),
+        memory: str = "",
+        customer: str = "",
     ) -> KnowledgeAnswer:
         # 这条用例只关心状态能不能扛重启，回答内容用固定串即可；
         # 但读路径必须装配，否则 answer 节点会报「读路径未装配」。

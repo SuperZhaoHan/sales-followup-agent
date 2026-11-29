@@ -67,6 +67,7 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
             max_tokens=settings.llm.max_tokens,
             min_score=min_score_from(domain, settings.retrieval.min_score),
             intents=dict(domain.intents),
+            max_history_turns=settings.agent.max_history_turns,
         )
 
         application.state.domain = domain

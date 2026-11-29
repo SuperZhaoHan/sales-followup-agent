@@ -1,0 +1,114 @@
+{
+  "turns": 60,
+  "messages": 120,
+  "compression_ratio": 8.48,
+  "chars_all_history": 4815,
+  "chars_prompt_history": 568,
+  "fact_retention": 1.0,
+  "facts_kept": [
+    "客户是张伟",
+    "保单 2026-03-01 到期",
+    "预算上限 1.2 万",
+    "客户嫌保费贵",
+    "已拒绝建续保待办",
+    "百万医疗已失效",
+    "下周三点后联系"
+  ],
+  "facts_total": 7,
+  "post_compression_accuracy": 1.0,
+  "answers": [
+    {
+      "question": "张伟的保单什么时候到期？",
+      "ok": true,
+      "answer": "张伟的平安福终身重疾险 2026-03-01 到期、待续保，年缴 12800 元；百万医疗险已于 2025-12-31 失效，年缴 680 元 。"
+    },
+    {
+      "question": "他的预算上限是多少？",
+      "ok": true,
+      "answer": "张伟的预算上限是 1.2 万。"
+    },
+    {
+      "question": "之前为什么不给他建续保待办？",
+      "ok": true,
+      "answer": "因为张伟已明确说“先别给他建续保待办，他要和家人商量”，所以当时没有建。"
+    },
+    {
+      "question": "百万医疗还能用吗？",
+      "ok": true,
+      "answer": "不能用了。张伟的百万医疗险已于 2025-12-31 失效，年缴 680 元；目前只有平安福终身重疾险待续保、2026-03-01 到期。"
+    },
+    {
+      "question": "什么时候联系他比较合适？",
+      "ok": true,
+      "answer": "下周三下午三点后联系张伟。联系前先查他当前保单的应缴保费；等他回复确认后，再创建任务「为张伟确认续保」。"
+    }
+  ],
+  "compression_triggers": 9,
+  "compression_tokens": 6941,
+  "compression_ms": 9639.1,
+  "triggers": [
+    {
+      "covered_seq": 12,
+      "tokens_in": 469,
+      "tokens_out": 116,
+      "duration_ms": 1426.48,
+      "turn_latency_ms": 2451.2
+    },
+    {
+      "covered_seq": 24,
+      "tokens_in": 537,
+      "tokens_out": 116,
+      "duration_ms": 985.22,
+      "turn_latency_ms": 2386.0
+    },
+    {
+      "covered_seq": 36,
+      "tokens_in": 721,
+      "tokens_out": 128,
+      "duration_ms": 857.86,
+      "turn_latency_ms": 2962.1
+    },
+    {
+      "covered_seq": 48,
+      "tokens_in": 697,
+      "tokens_out": 140,
+      "duration_ms": 892.91,
+      "turn_latency_ms": 2179.5
+    },
+    {
+      "covered_seq": 60,
+      "tokens_in": 673,
+      "tokens_out": 140,
+      "duration_ms": 1158.49,
+      "turn_latency_ms": 2502.9
+    },
+    {
+      "covered_seq": 72,
+      "tokens_in": 608,
+      "tokens_out": 140,
+      "duration_ms": 952.63,
+      "turn_latency_ms": 2661.7
+    },
+    {
+      "covered_seq": 84,
+      "tokens_in": 683,
+      "tokens_out": 140,
+      "duration_ms": 984.14,
+      "turn_latency_ms": 2522.5
+    },
+    {
+      "covered_seq": 96,
+      "tokens_in": 663,
+      "tokens_out": 140,
+      "duration_ms": 1210.97,
+      "turn_latency_ms": 2351.9
+    },
+    {
+      "covered_seq": 108,
+      "tokens_in": 690,
+      "tokens_out": 140,
+      "duration_ms": 1170.4,
+      "turn_latency_ms": 2311.2
+    }
+  ]
+}

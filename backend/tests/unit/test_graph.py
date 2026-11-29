@@ -41,7 +41,14 @@ class RecordingDeps:
         return f"task-{len(self.commits)}"
 
     async def answer_question(
-        self, question: str, *, use_knowledge: bool, subject: object
+        self,
+        question: str,
+        *,
+        use_knowledge: bool,
+        subject: object,
+        history: object = (),
+        memory: str = "",
+        customer: str = "",
     ) -> KnowledgeAnswer:
         self.answer_calls.append((question, use_knowledge))
         return KnowledgeAnswer(

@@ -1,0 +1,72 @@
+{
+  "turns": 14,
+  "messages": 28,
+  "compression_ratio": 2.47,
+  "chars_all_history": 955,
+  "chars_prompt_history": 386,
+  "fact_retention": 1.0,
+  "facts_kept": [
+    "客户是张伟",
+    "保单 2026-03-01 到期",
+    "预算上限 1.2 万",
+    "客户嫌保费贵",
+    "已拒绝建续保待办",
+    "百万医疗已失效",
+    "下周三点后联系"
+  ],
+  "facts_total": 7,
+  "post_compression_accuracy": 1.0,
+  "answers": [
+    {
+      "question": "张伟的保单什么时候到期？",
+      "ok": true,
+      "answer": "张伟的两张保单到期时间：平安福终身重疾险待续保，到期 2026-03-01；百万医疗险已失效，到期 2025-12-31。"
+    },
+    {
+      "question": "他的预算上限是多少？",
+      "ok": true,
+      "answer": "张伟的预算是 1.2 万。"
+    },
+    {
+      "question": "之前为什么不给他建续保待办？",
+      "ok": true,
+      "answer": "因为张伟说要和家人商量，已经决定不创建续保待办了。"
+    },
+    {
+      "question": "百万医疗还能用吗？",
+      "ok": true,
+      "answer": "不能用了。百万医疗险已于 2025-12-31 失效。"
+    },
+    {
+      "question": "什么时候联系他比较合适？",
+      "ok": true,
+      "answer": "下周三下午三点后联系张伟。"
+    }
+  ],
+  "compression_triggers": 3,
+  "compression_tokens": 1576,
+  "compression_ms": 2504.6,
+  "triggers": [
+    {
+      "covered_seq": 6,
+      "tokens_in": 419,
+      "tokens_out": 95,
+      "duration_ms": 764.49,
+      "turn_latency_ms": 1897.1
+    },
+    {
+      "covered_seq": 12,
+      "tokens_in": 382,
+      "tokens_out": 121,
+      "duration_ms": 763.69,
+      "turn_latency_ms": 1682.8
+    },
+    {
+      "covered_seq": 18,
+      "tokens_in": 438,
+      "tokens_out": 121,
+      "duration_ms": 976.42,
+      "turn_latency_ms": 2013.2
+    }
+  ]
+}

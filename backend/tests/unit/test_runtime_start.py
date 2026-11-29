@@ -32,7 +32,14 @@ class RecordingDeps:
         return "续保核保期 15 天"
 
     async def answer_question(
-        self, question: str, *, use_knowledge: bool, subject: object
+        self,
+        question: str,
+        *,
+        use_knowledge: bool,
+        subject: object,
+        history: object = (),
+        memory: str = "",
+        customer: str = "",
     ) -> KnowledgeAnswer:
         return KnowledgeAnswer(
             text="闲聊答复",

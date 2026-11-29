@@ -74,6 +74,23 @@ def _match(keyword: str, text: str) -> bool:
     return keyword in text
 
 
+_QUESTION_MARKERS = ("为什么", "怎么", "是不是", "能不能", "吗", "?", "？")
+_IMPERATIVES = ("帮我", "给我", "提醒我", "记一下", "建个", "删了", "删掉")
+_WRITE_INTENTS = ("create_task", "delete_task")
+
+
+def _is_pure_question(text: str) -> bool:
+    """疑问句且没有祈使词：问「为什么不建」不等于「去建」。
+
+    为什么需要这条：``建+待办`` 这种共现写法会把「为什么不给他建续保待办」抓成写意图，
+    结果用户只是追问，系统却弹确认框。写意图必须带祈使，问句默认不算。
+    """
+
+    return any(marker in text for marker in _QUESTION_MARKERS) and not any(
+        word in text for word in _IMPERATIVES
+    )
+
+
 def classify_intent(
     text: str,
     intents: Mapping[str, tuple[str, ...]] | None = None,
@@ -92,7 +109,10 @@ def classify_intent(
         raise ValidationError("任务描述不能为空", details={"field": "task"})
 
     table = intents if intents is not None else INTENT_KEYWORDS
+    skip_write = _is_pure_question(normalized)
     for name, keywords in table.items():
+        if skip_write and name in _WRITE_INTENTS:
+            continue
         if any(_match(keyword, normalized) for keyword in keywords):
             return Intent(name)
     return Intent.CHITCHAT
