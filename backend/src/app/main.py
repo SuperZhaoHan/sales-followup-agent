@@ -50,6 +50,7 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
             min_score=settings.retrieval.min_score,
             vector_store=vector_store,
             indexing=settings.retrieval.indexing,
+            store_dsn=settings.app.store_dsn if settings.app.store_driver == "postgres" else None,
         )
         # 工具没登记，模型点名也调不到
         tools = boot.tools

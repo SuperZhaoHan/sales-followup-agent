@@ -3,6 +3,10 @@ app:
   version: 0.1.0
   domain: insurance
   store_path: data/app.db
+  # 业务库后端：sqlite（默认；单文件、零外部依赖，本地与 CI 不需要容器）
+  # postgres（需要多副本、行级权限、备份/PITR 时才切；切了必须配 store_dsn）
+  store_driver: sqlite
+  store_dsn: null
 
 server:
   host: 0.0.0.0

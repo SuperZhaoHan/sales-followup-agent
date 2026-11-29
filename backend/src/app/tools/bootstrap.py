@@ -34,11 +34,20 @@ class Bootstrap:
     min_score: float
 
 
-def open_store(store_path: str | Path, seed_dir: str | Path) -> CustomerStore:
-    """开库 + 建表 + 灌种子；``store_path`` 是 ``:memory:`` 时跳过建目录。"""
-    if str(store_path) != ":memory:":
-        Path(store_path).parent.mkdir(parents=True, exist_ok=True)
-    store = CustomerStore(store_path).open()
+def open_store(
+    store_path: str | Path, seed_dir: str | Path, *, store_dsn: str | None = None
+) -> CustomerStore:
+    """开库 + 建表 + 灌种子；``store_path`` 是 ``:memory:`` 时跳过建目录。
+
+    给了 ``store_dsn`` 就走 Postgres，``store_path`` 不参与——一个部署里业务库只有一处，
+    不会出现「半张表在文件里、半张表在库里」。
+    """
+    if store_dsn:
+        store = CustomerStore(dsn=store_dsn).open()
+    else:
+        if str(store_path) != ":memory:":
+            Path(store_path).parent.mkdir(parents=True, exist_ok=True)
+        store = CustomerStore(store_path).open()
     store.load_seed(seed_dir)
     return store
 
@@ -136,8 +145,9 @@ def bootstrap_domain(
     min_score: float | None = None,
     vector_store: VectorStore | None = None,
     indexing: IndexingMode = "sync",
+    store_dsn: str | None = None,
 ) -> Bootstrap:
-    store = open_store(store_path, pack.root / "seed")
+    store = open_store(store_path, pack.root / "seed", store_dsn=store_dsn)
     retriever = build_retriever(pack.root / "corpus", embedder, vector_store, indexing=indexing)
     tools = register_domain_tools(pack, store, retriever, min_score=min_score)
     effective = min_score_from(pack, min_score)

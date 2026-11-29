@@ -36,6 +36,16 @@ class AppMeta(BaseModel):
     domain: str = "insurance"
     # 客户档案库文件（SQLite）。相对路径按启动目录解析；测试里用 ":memory:"
     store_path: str = "data/app.db"
+    # 业务库后端：sqlite（默认，零外部依赖）或 postgres（多副本/权限/备份才需要）
+    store_driver: Literal["sqlite", "postgres"] = "sqlite"
+    # store_driver=postgres 时必填；sqlite 下忽略
+    store_dsn: str | None = None
+
+    @model_validator(mode="after")
+    def _check_store(self) -> AppMeta:
+        if self.store_driver == "postgres" and not self.store_dsn:
+            raise ValueError("app.store_driver=postgres 时必须配置 app.store_dsn")
+        return self
 
 
 class ServerConfig(BaseModel):

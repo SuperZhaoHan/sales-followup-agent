@@ -1,0 +1,721 @@
+"""客户档案与对话流水的存储层：一套接口，两种后端。
+
+SQLite 是默认：单文件、零外部依赖，本地与 CI 不需要额外容器就能跑通全链路。
+Postgres 是可选项：需要多副本、行级权限、备份与时间点恢复时才有意义。
+
+两种后端的差别只有四处，全部集中在下面的常量里：
+
+1. 占位符：``?`` 与 ``%s``；
+2. 灌种子的 upsert：``INSERT OR REPLACE`` 与 ``ON CONFLICT ... DO UPDATE``；
+3. 幂等插入：``INSERT OR IGNORE`` 与 ``ON CONFLICT DO NOTHING``；
+4. 会话序号 ``seq``：Postgres 下 ``MAX(seq)+1`` 会撞唯一索引，必须重试。
+
+除这四处之外的逻辑**只有一份**，接口对调用方完全一样——所以要换后端只改配置。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+
+from app.core.errors import ValidationError
+from app.security.masking import mask_pii
+
+Vendor = Literal["sqlite", "postgres"]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS contacts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    id_card TEXT NOT NULL,
+    advisor TEXT NOT NULL,
+    last_interaction_at TEXT
+);
+CREATE TABLE IF NOT EXISTS assets (
+    id TEXT PRIMARY KEY,
+    contact_id TEXT NOT NULL,
+    product TEXT NOT NULL,
+    status TEXT NOT NULL,
+    expires_at TEXT,
+    premium_cents INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    customer_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    due_at TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    dedupe_key TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_name ON contacts(name);
+CREATE INDEX IF NOT EXISTS idx_assets_contact ON assets(contact_id);
+CREATE TABLE IF NOT EXISTS actions (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT,
+    idem_key TEXT,
+    result TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_customer ON tasks(customer_name);
+CREATE INDEX IF NOT EXISTS idx_actions_thread ON actions(thread_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_actions_idem ON actions(idem_key) WHERE idem_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    meta TEXT,
+    tenant_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_thread_seq ON messages(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, seq);
+"""
+
+# 白名单：表名/列名不参与 SQL 拼接，静态扫描（bandit B608）也不会报
+_RAW_QUERIES = {
+    "contacts": "SELECT * FROM contacts",
+    "assets": "SELECT * FROM assets",
+}
+
+# 允许改的列也走白名单：(表, 列) -> SQL。没有这条约束，就等于把「改哪一列」交给调用方。
+_UPDATES = {
+    ("contacts", "last_interaction_at"): "UPDATE contacts SET last_interaction_at = ? WHERE id = ?",
+    ("assets", "status"): "UPDATE assets SET status = ? WHERE id = ?",
+}
+
+# 灌种子：同一个 id 写第二次是「覆盖」而不是报错
+_SEED_UPSERT: dict[tuple[Vendor, str], str] = {
+    ("sqlite", "contacts"): "INSERT OR REPLACE INTO contacts VALUES (?, ?, ?, ?, ?, ?)",
+    (
+        "postgres",
+        "contacts",
+    ): (
+        "INSERT INTO contacts (id, name, phone, id_card, advisor, last_interaction_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+        "name = EXCLUDED.name, phone = EXCLUDED.phone, id_card = EXCLUDED.id_card, "
+        "advisor = EXCLUDED.advisor, last_interaction_at = EXCLUDED.last_interaction_at"
+    ),
+    ("sqlite", "assets"): "INSERT OR REPLACE INTO assets VALUES (?, ?, ?, ?, ?, ?)",
+    (
+        "postgres",
+        "assets",
+    ): (
+        "INSERT INTO assets (id, contact_id, product, status, expires_at, premium_cents) "
+        "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+        "contact_id = EXCLUDED.contact_id, product = EXCLUDED.product, "
+        "status = EXCLUDED.status, expires_at = EXCLUDED.expires_at, "
+        "premium_cents = EXCLUDED.premium_cents"
+    ),
+}
+
+_INSERT_TASK_IGNORE: dict[Vendor, str] = {
+    "sqlite": (
+        "INSERT OR IGNORE INTO tasks "
+        "(id, customer_name, title, due_at, status, dedupe_key, created_at) "
+        "VALUES (?, ?, ?, ?, 'open', ?, ?)"
+    ),
+    "postgres": (
+        "INSERT INTO tasks "
+        "(id, customer_name, title, due_at, status, dedupe_key, created_at) "
+        "VALUES (%s, %s, %s, %s, 'open', %s, %s) ON CONFLICT DO NOTHING"
+    ),
+}
+
+_INSERT_DECISION_IGNORE: dict[Vendor, str] = {
+    "sqlite": (
+        "INSERT OR IGNORE INTO actions "
+        "(id, thread_id, kind, status, detail, idem_key, result, created_at) "
+        "VALUES (?, ?, 'confirm_task', ?, ?, ?, ?, ?)"
+    ),
+    "postgres": (
+        "INSERT INTO actions "
+        "(id, thread_id, kind, status, detail, idem_key, result, created_at) "
+        "VALUES (%s, %s, 'confirm_task', %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING"
+    ),
+}
+
+SEQ_RETRIES = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    """一条对话流水。``seq`` 会话内自增，``meta`` 是证据（模型、召回、引用校验结果）。"""
+
+    id: str
+    thread_id: str
+    seq: int
+    role: str
+    content: str
+    meta: dict[str, object]
+    tenant_id: str | None
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class Contact:
+    """一行联系人。字段只读，取出来以后没人能就地改它。"""
+
+    id: str
+    name: str
+    phone: str
+    id_card: str
+    advisor: str
+    last_interaction_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class Asset:
+    id: str
+    contact_id: str
+    product: str
+    status: str
+    expires_at: str
+    premium_cents: int
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    """一条跟进任务。``id`` 由 ``dedupe_key`` 派生，所以重放算出来也是同一个 id。"""
+
+    id: str
+    customer_name: str
+    title: str
+    due_at: str | None
+    status: str
+    dedupe_key: str
+    created_at: str
+    deleted_at: str | None = None
+
+
+class CustomerStore:
+    """客户、任务、审计与对话流水的读写入口（同步实现）。
+
+    异步调用方用 ``asyncio.to_thread`` 包一层；单连接 + 进程内锁的并发模型没变，
+    所以两种后端的读写语义一致，不会出现「换了库行为也跟着变」。
+    """
+
+    def __init__(
+        self,
+        path: str | Path = ":memory:",
+        *,
+        dsn: str | None = None,
+        tenant_schema: str | None = None,
+    ) -> None:
+        if dsn and tenant_schema:
+            raise ValidationError(
+                "dsn 与 tenant_schema 只能给一个", details={"field": "dsn/tenant_schema"}
+            )
+        self._vendor: Vendor = "postgres" if dsn else "sqlite"
+        self._path = str(path)
+        self._dsn = dsn
+        self._conn: Any = None
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ 生命周期
+
+    def open(self) -> CustomerStore:
+        if self._vendor == "postgres":
+            self._conn = self._open_postgres()
+        else:
+            self._conn = self._open_sqlite()
+        return self
+
+    def _open_sqlite(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.executescript(SCHEMA)
+        self._ensure_action_columns(conn)
+        self._ensure_task_columns(conn)
+        conn.commit()
+        return conn
+
+    def _open_postgres(self) -> Any:
+        # 延迟导入：只装 sqlite 的环境（默认安装）不因为这一行起不来
+        import psycopg
+        from psycopg.rows import dict_row
+
+        if not self._dsn:
+            raise ValidationError("Postgres 后端缺少 dsn", details={"field": "app.store_dsn"})
+        conn = psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row)
+        conn.execute(SCHEMA)
+        return conn
+
+    @staticmethod
+    def _ensure_action_columns(conn: sqlite3.Connection) -> None:
+        """给老库补 ``actions`` 的新列：``CREATE TABLE IF NOT EXISTS`` 只对新库生效。
+
+        这是最小可用的迁移：只加列、不改列、不删列，跑多少次都幂等。
+        """
+
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(actions)").fetchall()}
+        if "idem_key" not in columns:
+            conn.execute("ALTER TABLE actions ADD COLUMN idem_key TEXT")
+        if "result" not in columns:
+            conn.execute("ALTER TABLE actions ADD COLUMN result TEXT")
+
+    @staticmethod
+    def _ensure_task_columns(conn: sqlite3.Connection) -> None:
+        """给老库补 ``tasks.deleted_at``：软删除要看「什么时候删的」，不只是状态变了。"""
+
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        if "deleted_at" not in columns:
+            conn.execute("ALTER TABLE tasks ADD COLUMN deleted_at TEXT")
+
+    def close(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    @property
+    def vendor(self) -> Vendor:
+        return self._vendor
+
+    @property
+    def conn(self) -> Any:
+        if self._conn is None:
+            raise ValidationError("存储未打开：先调 open()", details={"store": self._path})
+        return self._conn
+
+    def _q(self, sql: str) -> str:
+        """把统一的 ``?`` 占位符翻译成当前后端的写法。"""
+
+        return sql if self._vendor == "sqlite" else sql.replace("?", "%s")
+
+    def _execute(self, sql: str, params: tuple[object, ...] = ()) -> Any:
+        with self._lock:
+            cursor = self.conn.execute(self._q(sql), params)
+            if self._vendor == "sqlite":
+                self.conn.commit()
+            return cursor
+
+    # ------------------------------------------------------------------ 灌数据
+
+    def load_seed(self, seed_dir: str | Path) -> tuple[int, int]:
+        """从 ``seed/contacts.yaml`` 与 ``seed/assets.yaml`` 灌数据，返回各表行数。
+
+        「写第二次就覆盖」≈ JPA 的 merge（upsert）：id 已存在就整行覆盖，而不是插入报错。
+        """
+        directory = Path(seed_dir)
+        contacts = self._read_list(directory / "contacts.yaml", "contacts")
+        assets = self._read_list(directory / "assets.yaml", "assets")
+
+        with self._lock:
+            for row in contacts:
+                self.conn.execute(
+                    _SEED_UPSERT[(self._vendor, "contacts")],
+                    (
+                        row["id"],
+                        row["name"],
+                        mask_pii(str(row["phone"])),
+                        mask_pii(str(row["id_card"])),
+                        row["advisor"],
+                        row.get("last_interaction_at", ""),
+                    ),
+                )
+            for row in assets:
+                self.conn.execute(
+                    _SEED_UPSERT[(self._vendor, "assets")],
+                    (
+                        row["id"],
+                        row["contact_id"],
+                        row["product"],
+                        row["status"],
+                        row.get("expires_at", ""),
+                        int(row.get("premium_cents", 0)),
+                    ),
+                )
+            if self._vendor == "sqlite":
+                self.conn.commit()
+        return len(contacts), len(assets)
+
+    @staticmethod
+    def _read_list(path: Path, key: str) -> list[dict[str, str]]:
+        if not path.exists():
+            raise ValidationError(
+                f"种子文件不存在：{path.name}", details={"path": str(path), "key": key}
+            )
+        payload = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        rows = payload.get(key) or []
+        if not rows:
+            raise ValidationError(f"种子文件为空：{path.name}", details={"path": str(path)})
+        return rows
+
+    # ------------------------------------------------------------------ 写入
+
+    def record_interaction(self, contact_id: str, at: str) -> None:
+        """更新「最近互动时间」。
+
+        库是唯一真相源：这里改完，下一次查询立刻看到新值 —— 任何一层都不该缓存
+        ``last_interaction_at``，否则「改库后再问」就会拿到旧答案。
+        """
+        self._update("contacts", "last_interaction_at", at, contact_id)
+
+    def set_asset_status(self, asset_id: str, status: str) -> None:
+        """更新资产状态（待续保 / 已续保 / 已失效…）。取值由业务方保证，这一层不校验枚举。"""
+        self._update("assets", "status", status, asset_id)
+
+    def _update(self, table: str, column: str, value: str, row_id: str) -> None:
+        query = _UPDATES.get((table, column))
+        if query is None:
+            raise ValidationError(
+                f"不允许更新 {table}.{column}",
+                details={"table": table, "column": column},
+            )
+        cursor = self._execute(query, (value, row_id))
+        if cursor.rowcount == 0:
+            raise ValidationError(
+                f"要更新的行不存在：{row_id}",
+                details={"table": table, "column": column, "id": row_id},
+            )
+
+    # ------------------------------------------------------------------ 查询
+
+    def find_contact(self, name: str) -> Contact | None:
+        """按姓名精确查。找不到返回 ``None``，由调用方决定怎么说「没找到」。"""
+        row = self._execute("SELECT * FROM contacts WHERE name = ?", (name,)).fetchone()
+        return _to_contact(row) if row else None
+
+    def list_assets(self, contact_id: str) -> tuple[Asset, ...]:
+        rows = self._execute(
+            "SELECT * FROM assets WHERE contact_id = ? ORDER BY expires_at", (contact_id,)
+        ).fetchall()
+        return tuple(_to_asset(row) for row in rows)
+
+    def contact_count(self) -> int:
+        return int(self._execute("SELECT COUNT(*) AS count FROM contacts").fetchone()["count"])
+
+    def list_contact_names(self) -> tuple[str, ...]:
+        """已知客户名，按长度倒序：给"从一句话里认人"用。
+
+        返回元组而不是列表：调用方只该拿去匹配，不该顺手改。
+        长度倒序是调用方的排序提示，"张伟" 与 "张伟民" 同句时长的先匹配上。
+        """
+        rows = self._execute("SELECT name FROM contacts ORDER BY length(name) DESC").fetchall()
+        return tuple(str(row["name"]) for row in rows)
+
+    # ------------------------------------------------------------------ 跟进任务
+
+    def add_task(
+        self,
+        *,
+        customer_name: str,
+        title: str,
+        dedupe_key: str,
+        due_at: str | None = None,
+        created_at: str | None = None,
+    ) -> Task:
+        """幂等建任务：同一个 ``dedupe_key`` 无论写几次都只有一行、返回同一个 id。
+
+        两层保证：id 由 key 派生（``tk-`` + sha256 前 12 位），插入忽略冲突，
+        ``dedupe_key`` 上还有 UNIQUE 约束。少任何一层，并发重放都可能出两行。
+        """
+
+        if not dedupe_key.strip():
+            raise ValidationError("dedupe_key 不能为空", details={"field": "dedupe_key"})
+        if not customer_name.strip() or not title.strip():
+            raise ValidationError(
+                "客户名与任务标题都不能为空",
+                details={"field": "customer_name/title"},
+            )
+        task_id = "tk-" + hashlib.sha256(dedupe_key.encode("utf-8")).hexdigest()[:12]
+        created = created_at or datetime.now(UTC).isoformat(timespec="seconds")
+        self._execute(
+            _INSERT_TASK_IGNORE[self._vendor],
+            (task_id, customer_name, title, due_at, dedupe_key, created),
+        )
+        task = self.get_task(task_id)
+        if task is None:
+            raise ValidationError("任务写入后查不到", details={"task_id": task_id})
+        return task
+
+    def get_task(self, task_id: str) -> Task | None:
+        row = self._execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return _to_task(row) if row is not None else None
+
+    def close_task(self, task_id: str) -> Task | None:
+        """逻辑删除：只改状态和时间，不删行。
+
+        为什么不用物理删除：审计要能回答「这条待办是谁什么时候撤的」，报表要能算
+        「本月建了多少、撤了多少」，误删还要能恢复。物理删掉这三件事全做不了。
+
+        返回值语义：删掉了返回该任务；任务不存在、或已经是删除状态，返回 ``None``
+        ——重复调用得到同一个结果，幂等由这条 UPDATE 自己保证（第二次影响 0 行）。
+        """
+
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        cursor = self._execute(
+            "UPDATE tasks SET status = 'deleted', deleted_at = ? "
+            "WHERE id = ? AND status != 'deleted'",
+            (now, task_id),
+        )
+        if cursor.rowcount == 0:
+            return None
+        return self.get_task(task_id)
+
+    def find_open_task(self, customer_name: str) -> Task | None:
+        """该客户最近一条未删除的任务。删除类指令先说"删哪条"，靠的就是它。"""
+
+        row = self._execute(
+            "SELECT * FROM tasks WHERE customer_name = ? AND status != 'deleted' "
+            "ORDER BY created_at DESC LIMIT 1",
+            (customer_name,),
+        ).fetchone()
+        return _to_task(row) if row is not None else None
+
+    def list_tasks(
+        self, customer_name: str | None = None, *, include_deleted: bool = False
+    ) -> tuple[Task, ...]:
+        """默认不返回已删除的任务：列表页给人看的，不该出现撤回的行。"""
+
+        # 静态扫描（bandit B608）和 code review 都得替你紧张一次；
+        # 这里条件只有「有没有客户名 × 要不要含已删」四种，穷举比拼接更安全也更好读。
+        if customer_name is None and include_deleted:
+            rows = self._execute("SELECT * FROM tasks ORDER BY created_at").fetchall()
+        elif customer_name is None:
+            rows = self._execute(
+                "SELECT * FROM tasks WHERE status != 'deleted' ORDER BY created_at"
+            ).fetchall()
+        elif include_deleted:
+            rows = self._execute(
+                "SELECT * FROM tasks WHERE customer_name = ? ORDER BY created_at",
+                (customer_name,),
+            ).fetchall()
+        else:
+            rows = self._execute(
+                "SELECT * FROM tasks WHERE customer_name = ? AND status != 'deleted' "
+                "ORDER BY created_at",
+                (customer_name,),
+            ).fetchall()
+        return tuple(_to_task(row) for row in rows)
+
+    def count_tasks(self, *, include_deleted: bool = False) -> int:
+        if include_deleted:
+            row = self._execute("SELECT count(*) AS count FROM tasks").fetchone()
+        else:
+            row = self._execute(
+                "SELECT count(*) AS count FROM tasks WHERE status != 'deleted'"
+            ).fetchone()
+        return int(row["count"]) if row else 0
+
+    # ------------------------------------------------------------------ 确认动作审计
+
+    def append_message(
+        self,
+        *,
+        thread_id: str,
+        role: str,
+        content: str,
+        meta: dict[str, object] | None = None,
+        tenant_id: str | None = None,
+    ) -> str:
+        """追加一条对话。**只追加，不更新、不删除**：原文是审计证据。
+
+        ``seq`` 在锁内算，保证同一会话的序号连续。Postgres 下锁只在本进程内有效，
+        多进程仍可能算出同一个 ``seq``，所以撞唯一索引就重试——这条重试不是兜底，
+        它是多副本部署下 ``seq`` 保持连续的唯一办法。
+        """
+        for attempt in range(SEQ_RETRIES):
+            try:
+                with self._lock:
+                    row = self.conn.execute(
+                        self._q(
+                            "SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq "
+                            "FROM messages WHERE thread_id = ?"
+                        ),
+                        (thread_id,),
+                    ).fetchone()
+                    seq = int(row["next_seq"])
+                    digest = hashlib.sha256(f"{thread_id}|{seq}|{role}".encode()).hexdigest()[:12]
+                    message_id = "msg-" + digest
+                    self.conn.execute(
+                        self._q(
+                            "INSERT INTO messages (id, thread_id, seq, role, content, meta, "
+                            "tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                        ),
+                        (
+                            message_id,
+                            thread_id,
+                            seq,
+                            role,
+                            content,
+                            json.dumps(meta or {}, ensure_ascii=False),
+                            tenant_id,
+                            datetime.now(UTC).isoformat(timespec="seconds"),
+                        ),
+                    )
+                    if self._vendor == "sqlite":
+                        self.conn.commit()
+                return message_id
+            except self._conflict_errors() as exc:
+                if attempt == SEQ_RETRIES - 1:
+                    raise ValidationError(
+                        "会话序号连续分配失败", details={"thread_id": thread_id}
+                    ) from exc
+        raise AssertionError("不可达：循环内必然 return 或 raise")
+
+    def list_messages(self, thread_id: str) -> tuple[Message, ...]:
+        """按序号取整个会话。审计与答错复现都从这里读。"""
+        rows = self._execute(
+            "SELECT * FROM messages WHERE thread_id = ? ORDER BY seq", (thread_id,)
+        ).fetchall()
+        return tuple(
+            Message(
+                id=str(row["id"]),
+                thread_id=str(row["thread_id"]),
+                seq=int(row["seq"]),
+                role=str(row["role"]),
+                content=str(row["content"]),
+                meta=json.loads(row["meta"] or "{}"),
+                tenant_id=row["tenant_id"],
+                created_at=str(row["created_at"]),
+            )
+            for row in rows
+        )
+
+    def record_action(
+        self, *, thread_id: str, kind: str, status: str, detail: str | None = None
+    ) -> str:
+        """记一条「人做过的决定」。这是审计留痕，不是业务事实，所以放得下重复。"""
+
+        action_id = (
+            "act-"
+            + hashlib.sha256(
+                f"{thread_id}|{kind}|{status}|{datetime.now(UTC).isoformat()}".encode()
+            ).hexdigest()[:12]
+        )
+        self._execute(
+            "INSERT INTO actions (id, thread_id, kind, status, detail, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                action_id,
+                thread_id,
+                kind,
+                status,
+                detail,
+                datetime.now(UTC).isoformat(timespec="seconds"),
+            ),
+        )
+        return action_id
+
+    def save_decision(
+        self,
+        *,
+        thread_id: str,
+        idem_key: str,
+        status: str,
+        result: str,
+        detail: str | None = None,
+    ) -> dict[str, str | None]:
+        """把「这次确认的结论」按幂等键存下来；重放时原样读回去。
+
+        id 由幂等键派生 + 冲突即忽略：同一请求写两次只有一行，
+        且**第一次的结果不被覆盖**——重放要的是"原结果"，不是"最新结果"。
+        """
+
+        decision_id = "act-" + hashlib.sha256(idem_key.encode("utf-8")).hexdigest()[:12]
+        self._execute(
+            _INSERT_DECISION_IGNORE[self._vendor],
+            (
+                decision_id,
+                thread_id,
+                status,
+                detail,
+                idem_key,
+                result,
+                datetime.now(UTC).isoformat(timespec="seconds"),
+            ),
+        )
+        decision = self.get_decision(idem_key)
+        if decision is None:
+            raise ValidationError("决策写入后查不到", details={"idem_key": idem_key})
+        return decision
+
+    def get_decision(self, idem_key: str) -> dict[str, str | None] | None:
+        row = self._execute("SELECT * FROM actions WHERE idem_key = ?", (idem_key,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_actions(self, thread_id: str | None = None) -> tuple[dict[str, str | None], ...]:
+        if thread_id is None:
+            rows = self._execute("SELECT * FROM actions ORDER BY created_at").fetchall()
+        else:
+            rows = self._execute(
+                "SELECT * FROM actions WHERE thread_id = ? ORDER BY created_at", (thread_id,)
+            ).fetchall()
+        # 用 `for key in row` 迭代出来是**值**，会拿值当键（改一次就踩这个坑）。
+        return tuple(dict(row) for row in rows)
+
+    def count_actions(self) -> int:
+        row = self._execute("SELECT count(*) AS count FROM actions").fetchone()
+        return int(row["count"]) if row else 0
+
+    def raw_rows(self, table: str) -> Iterable[Mapping[str, Any]]:
+        """原样返回表里的行——只给测试用。"""
+        query = _RAW_QUERIES.get(table)
+        if query is None:
+            raise ValidationError(
+                f"未知的表：{table}", details={"table": table, "available": sorted(_RAW_QUERIES)}
+            )
+        rows: list[Mapping[str, Any]] = self._execute(query).fetchall()
+        return rows
+
+    def _conflict_errors(self) -> tuple[type[BaseException], ...]:
+        """唯一键冲突的异常类型。只装 sqlite 的环境不为此拉一个 psycopg 依赖。"""
+
+        if self._vendor == "sqlite":
+            return (sqlite3.IntegrityError,)
+
+        import psycopg
+
+        return (sqlite3.IntegrityError, psycopg.errors.UniqueViolation)
+
+
+def _to_contact(row: Mapping[str, Any]) -> Contact:
+    return Contact(
+        id=str(row["id"]),
+        name=str(row["name"]),
+        phone=str(row["phone"]),
+        id_card=str(row["id_card"]),
+        advisor=str(row["advisor"]),
+        last_interaction_at=str(row["last_interaction_at"] or ""),
+    )
+
+
+def _to_asset(row: Mapping[str, Any]) -> Asset:
+    return Asset(
+        id=str(row["id"]),
+        contact_id=str(row["contact_id"]),
+        product=str(row["product"]),
+        status=str(row["status"]),
+        expires_at=str(row["expires_at"] or ""),
+        premium_cents=int(row["premium_cents"]),
+    )
+
+
+def _to_task(row: Mapping[str, Any]) -> Task:
+    return Task(
+        id=str(row["id"]),
+        customer_name=str(row["customer_name"]),
+        title=str(row["title"]),
+        due_at=str(row["due_at"]) if row["due_at"] is not None else None,
+        status=str(row["status"]),
+        dedupe_key=str(row["dedupe_key"]),
+        created_at=str(row["created_at"]),
+        deleted_at=str(row["deleted_at"]) if row["deleted_at"] is not None else None,
+    )
