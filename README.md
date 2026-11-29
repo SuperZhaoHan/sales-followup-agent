@@ -96,7 +96,9 @@ cd deploy && docker compose up --build
 
 ## 已知边界
 
-- 存储为单文件 SQLite，`seq` 依赖写锁；迁 Postgres 需换序列与行锁语义；
+- 业务事实（`contacts / assets / tasks / actions / messages`）在单文件 SQLite，`seq` 依赖写锁；
+  向量索引在 Postgres + pgvector，checkpoint 可切 Postgres；业务表迁 Postgres 需换序列与行锁语义；
+- `agent.checkpoint_dsn` 默认空 → `InMemorySaver`，重启丢线程，挂起的确认会变成「查不到」；
 - `messages` 原文保留 90 天的策略已定口径，**清理任务未实现**；
 - 确认只支持「同意 / 拒绝」，不支持改参数后再批；
 - 认人靠已知姓名表做子串匹配，同句多名只取最早出现，重名会认错；
