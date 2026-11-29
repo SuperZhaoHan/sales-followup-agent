@@ -18,13 +18,13 @@
 ```
 
 读请求直接返回；写请求停下来等人点，确认后继续跑同一个图。
-对外只有两个入口：`POST /v1/chat`（发起）与 `POST /v1/tasks/confirm`（确认）。
+对外两个接口：`POST /v1/chat` 起一轮，`POST /v1/tasks/confirm` 接着跑完挂起的那一步。
 
 ## 能力与状态
 
 | 模块 | 状态 | 证据 |
 |---|---|---|
-| 单入口分流：读走 `retrieve → answer`，写走 `draft → await_confirm`，同一张图 | 已实现 | `benchmarks/2026-11-29-single-loop/` |
+| 一条链路两条分支：读走 `判意图 → 查档案 → 检索 → 答`，写再走 `出草稿 → 暂停 → 确认后落库`，共用一张图 | 已实现 | `benchmarks/2026-11-29-single-loop/` |
 | 写动作暂停 + 确认回调 + TTL + 幂等重放 | 已实现 | `benchmarks/2026-11-28-confirm-*` |
 | RAG：30 条知识、双后端（hash-256 / bge-m3 1024 维）、无召回不调模型、引用编号校验 | 已实现 | hit@3 17/17、拒答 7/7、`benchmarks/2026-11-26-bge-m3/` |
 | 对话流水 `messages`：原文 + 证据（模型/token/费用/召回 id/引用率），读写共用 `thread_id` | 已实现 | `benchmarks/2026-11-29-messages/` |
@@ -46,8 +46,8 @@ POST /v1/chat
  ├─ 参数校验        Pydantic，extra="forbid"
  ├─ 风控链          限流 → 配额 → 预算 → 注入检测 → 模型白名单（fail_closed）
  ├─ 意图判定        classify_intent（规则），判「会不会改库」而不是「像不像提问」
- ├─ 读分支          retrieve → answer：召回为空直接拒答，不花模型钱；引用编号校验后剥掉编造的
- ├─ 写分支          draft → await_confirm：落待确认动作，返回 thread_id + confirm_question
+ ├─ 读路径          查档案 → 检索 → 答：召回为空直接拒答，不花模型钱；引用编号校验后剥掉编造的
+ ├─ 写路径          查档案 → 检索 → 出草稿 → 暂停：落待确认动作，返回 thread_id + confirm_question
  ├─ 确认回调        /v1/tasks/confirm：验权限 → 验 TTL → 幂等键去重 → 执行 → 审计
  └─ 留痕            messages（一条消息一行）+ actions（一次操作一行）+ structlog（一次请求一行）
 ```
