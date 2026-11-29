@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
@@ -29,6 +30,7 @@ from app.api.v1.schemas import (
     RetrievedChunk,
     UsageResponse,
 )
+from app.api.v1.stream_guard import CLIENT_DISCONNECTED, wait_or_cancel
 from app.core.config import AppConfig
 from app.core.errors import AppError, InternalError
 from app.domains.registry import DomainPack
@@ -325,7 +327,49 @@ async def chat_stream(
     # 读分支也走同一个循环；真逐字流式要 answer 节点支持 stream，这一步先给整段
     question = _last_user_text(payload)
     thread_id = payload.thread_id or f"chat-{uuid4().hex}"
-    asked = await runtime.ask(thread_id, question, subject) if template is None else None
+    asked = None
+    if template is None:
+        # 图调用包成 task：客户端中途断连就取消，不让图跑完再写库/记账
+        asked = await wait_or_cancel(
+            asyncio.create_task(runtime.ask(thread_id, question, subject)),
+            request.is_disconnected,
+        )
+        if asked is None:
+            record_turn(
+                store,
+                thread_id=thread_id,
+                question=question,
+                answer="",
+                meta={
+                    "status": "aborted",
+                    "task_stage": "aborted",
+                    "error": CLIENT_DISCONNECTED,
+                    "llm_called": False,
+                    "channel": "stream",
+                },
+                tenant_id=payload.tenant_id,
+            )
+            logger.info(
+                "chat_stream_aborted",
+                extra={"thread_id": thread_id, "tenant_id": payload.tenant_id},
+            )
+
+            async def aborted_stream() -> AsyncIterator[str]:
+                yield (
+                    "data: "
+                    + json.dumps(
+                        {"error": {"code": "CLIENT_DISCONNECTED", "message": "客户端已断开"}},
+                        ensure_ascii=False,
+                    )
+                    + "\n\n"
+                )
+                yield "data: [DONE]\n\n"
+
+            return StreamingResponse(
+                aborted_stream(),
+                media_type="text/event-stream",
+                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            )
     if asked is not None:
         record_turn(
             store,
@@ -377,6 +421,9 @@ async def chat_stream(
             return
         try:
             async for chunk in gateway.stream(llm_request, subject):
+                if await request.is_disconnected():
+                    logger.info("chat_stream_client_gone", extra={"thread_id": thread_id})
+                    return
                 if chunk.delta:
                     visible = stream_masker.feed(chunk.delta)
                     if visible:

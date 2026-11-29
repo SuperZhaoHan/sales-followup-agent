@@ -7,6 +7,7 @@ import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.agent.context_budget import ContextBudget
 from app.agent.runtime import build_agent_runtime
 from app.api.v1.chat import router as chat_router
 from app.api.v1.demo import router as demo_router
@@ -71,6 +72,13 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
             max_steps=settings.agent.max_steps,
             max_cost_usd_per_task=settings.agent.max_cost_usd_per_task,
             assumed_call_cost_usd=settings.agent.assumed_call_cost_usd,
+            context_budget=ContextBudget(
+                total_chars=settings.agent.context_budget_chars,
+                tool_chars=settings.agent.tool_output_chars,
+                retrieval_chars=settings.agent.retrieval_context_chars,
+                per_hit_chars=settings.agent.per_hit_chars,
+                history_chars=settings.agent.history_context_chars,
+            ),
         )
 
         application.state.domain = domain

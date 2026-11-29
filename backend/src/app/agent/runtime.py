@@ -15,6 +15,7 @@ import structlog
 
 from app.agent.budget import TaskBudget
 from app.agent.confirm import ConfirmOutcome, confirm_task
+from app.agent.context_budget import ContextBudget
 from app.agent.customer_match import extract_customer_name
 from app.agent.graph import GraphDeps, build_graph, new_trace_id, thread_config
 from app.agent.knowledge_answer import answer_plain, answer_with_knowledge
@@ -250,6 +251,7 @@ async def build_agent_runtime(
     max_steps: int = 6,
     max_cost_usd_per_task: float | None = None,
     assumed_call_cost_usd: float = 0.0002,
+    context_budget: ContextBudget | None = None,
 ) -> AgentRuntime:
     """装配运行时。``checkpoint_dsn`` 为空时退回内存 saver，并在日志里明说。"""
 
@@ -317,6 +319,7 @@ async def build_agent_runtime(
             tenant_id=subject.tenant_id or "default",
             history=history,
             memory=memory,
+            budget=context_budget,
             customer=customer,
         )
 

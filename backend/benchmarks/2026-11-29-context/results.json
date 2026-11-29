@@ -1,0 +1,33 @@
+{
+  "tight": {
+    "seeded_messages": 40,
+    "status": 200,
+    "latency_ms": 1503.33,
+    "input_tokens": 1136,
+    "output_tokens": 61,
+    "cost_usd": 0.000414,
+    "has_due_date": true,
+    "has_status": true,
+    "answer": "张伟的百万医疗险已于 2025-12-31 到期，当前状态为已失效 [客户档案]。平安福终身重疾险到期日为 2026-03-01，当前状态为待续保 [客户档案]。资料里没有更多关于保单状态的说明。",
+    "runs": 4
+  },
+  "loose": {
+    "seeded_messages": 40,
+    "status": 200,
+    "latency_ms": 1571.58,
+    "input_tokens": 2747,
+    "output_tokens": 58,
+    "cost_usd": 0.0008937000000000001,
+    "has_due_date": true,
+    "has_status": true,
+    "answer": "张伟的百万医疗险到期日为 2025-12-31，目前已失效；平安福终身重疾险到期日为 2026-03-01，目前待续保。依据：客户档案中的两条保单记录。续保材料清单在资料里没有。",
+    "runs": 4
+  },
+  "aborted": {
+    "latency_ms": 1.82,
+    "stage": "aborted",
+    "tasks_delta": 0,
+    "actions_delta": 0,
+    "has_error_event": true
+  }
+}

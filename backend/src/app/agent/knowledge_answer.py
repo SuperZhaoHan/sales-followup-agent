@@ -18,6 +18,13 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.agent.citation import CITATION_PATTERN, Citation, build_catalog, resolve_citations
+from app.agent.context_budget import (
+    ContextBudget,
+    clamp_text,
+    fit_system_text,
+    trim_history,
+    trim_hits,
+)
 from app.llm.base import LLMMessage, LLMRequest, LLMResponse
 from app.retrieval.retriever import Retriever
 from app.retrieval.store import Hit
@@ -133,15 +140,47 @@ def build_knowledge_request(
     history: tuple[LLMMessage, ...] = (),
     memory: str = "",
     customer: str = "",
+    budget: ContextBudget | None = None,
 ) -> LLMRequest:
-    """装配请求。``hits`` 为空但 ``customer`` 非空时也能装配：查档问题靠档案作答。"""
-    system_text = SYSTEM_INSTRUCTION
-    if memory:
-        system_text = memory + "\n\n" + system_text
-    if customer:
-        system_text = system_text + "\n" + render_customer_block(customer)
-    if hits:
-        system_text = system_text + "\n" + render_knowledge_block(hits)
+    """装配请求。``hits`` 为空但 ``customer`` 非空时也能装配：查档问题靠档案作答。
+
+    ``budget`` 非空时：先按分数裁片段（保高分）、再按字符裁单段、最后卡 system 总长。
+    """
+
+    if budget is not None:
+        hits, _ = trim_hits(hits, budget)
+        knowledge = (
+            "\n".join(
+                [
+                    "【资料】",
+                    *[
+                        line
+                        for index, hit in enumerate(hits, start=1)
+                        for line in (
+                            f"[K{index}] {hit.chunk.id}｜{hit.chunk.title}｜相关度 {hit.score:.2f}",
+                            clamp_text(hit.chunk.text, budget.per_hit_chars),
+                        )
+                    ],
+                ]
+            )
+            if hits
+            else ""
+        )
+        system_text = (
+            SYSTEM_INSTRUCTION
+            + "\n"
+            + fit_system_text(budget=budget, memory=memory, customer=customer, knowledge=knowledge)
+        )
+    else:
+        system_text = SYSTEM_INSTRUCTION
+        if memory:
+            system_text = memory + "\n\n" + system_text
+        if customer:
+            system_text = system_text + "\n" + render_customer_block(customer)
+        if hits:
+            system_text = system_text + "\n" + render_knowledge_block(hits)
+    if budget is not None:
+        history = trim_history(history, budget.history_chars)
     return LLMRequest(
         messages=history + (LLMMessage(role="user", content=question),),
         model=model,
@@ -195,6 +234,7 @@ async def answer_with_knowledge(
     history: tuple[LLMMessage, ...] = (),
     memory: str = "",
     customer: str = "",
+    budget: ContextBudget | None = None,
 ) -> KnowledgeAnswer:
     """一次完整的「检索 → 生成 → 校验」。空召回是一等公民，不是异常。
 
@@ -202,6 +242,9 @@ async def answer_with_knowledge(
     这时空召回不该拒答，否则「问客户保单」永远答不出来。
     """
     hits = retriever.search(question, top_k=top_k, tenant_id=tenant_id, min_score=min_score)
+    if budget is not None and hits:
+        # 先裁再建目录：被预算丢掉的片段不能留在引用目录里，否则模型能引用「没给它的资料」
+        hits, _ = trim_hits(hits, budget)
     if not hits and not customer:
         text = (refusal_text or DEFAULT_ANSWER_REFUSAL).format(query=question, min_score=min_score)
         return KnowledgeAnswer(
@@ -224,6 +267,7 @@ async def answer_with_knowledge(
         history=history,
         memory=memory,
         customer=customer,
+        budget=budget,
     )
     response = await gateway.complete(request, subject)
     cleaned, dropped = drop_unresolved(response.text, catalog)

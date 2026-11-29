@@ -209,6 +209,12 @@ class AgentConfig(BaseModel):
     max_cost_usd_per_task: float | None = Field(default=None, ge=0.0)
     # 单次模型调用的预留额：按真机实测均价量级取，用于「第一笔调用前」的预算判断
     assumed_call_cost_usd: float = Field(default=0.0002, ge=0.0)
+    # 上下文预算（字符）：档案 > 召回片段 > 历史；0 = 关闭裁剪
+    context_budget_chars: int = Field(default=8000, ge=0)
+    tool_output_chars: int = Field(default=1200, ge=0)
+    retrieval_context_chars: int = Field(default=2400, ge=0)
+    per_hit_chars: int = Field(default=800, ge=0)
+    history_context_chars: int = Field(default=1600, ge=0)
 
 
 class RedisConfig(BaseModel):

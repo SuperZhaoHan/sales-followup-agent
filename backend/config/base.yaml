@@ -97,6 +97,12 @@ agent:
   max_cost_usd_per_task: null
   # 单次调用预留额（美元）：不设金额上限时不起作用
   assumed_call_cost_usd: 0.0002
+  # 上下文预算（字符）：档案 1200 / 召回合计 2400（单段 800）/ 总长 8000；0 = 关闭裁剪
+  context_budget_chars: 8000
+  tool_output_chars: 1200
+  retrieval_context_chars: 2400
+  per_hit_chars: 800
+  history_context_chars: 1600
 
 risk:
   enabled: true
