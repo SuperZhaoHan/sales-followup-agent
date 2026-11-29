@@ -35,6 +35,9 @@ class ChatRequest(BaseModel):
     template_name: str | None = Field(default=None, max_length=64)
     template_version: str | None = Field(default=None, max_length=16)
     template_vars: dict[str, str] = Field(default_factory=dict)
+    # 会话钥匙：同一 thread_id 的两次请求会被接成一条会话（发起 → 确认）。
+    # 不给就由后端生成一个，前端从返回里拿。
+    thread_id: str | None = Field(default=None, max_length=64)
 
 
 class UsageResponse(BaseModel):
@@ -69,6 +72,11 @@ class ChatResponse(BaseModel):
     refused: bool = False
     # False 时 usage 全为 0：拒答没有调模型，这是省钱的那一半。
     llm_called: bool = True
+    # answered = 直接答完；awaiting_confirm = 停在确认框；completed = 图跑完了
+    status: str = "answered"
+    thread_id: str | None = None
+    # 待确认时前端照这句弹框，不要自己拼文案（文案口径在图的 interrupt 里）
+    confirm_question: str | None = None
 
 
 class ChatEnvelope(BaseModel):

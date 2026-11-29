@@ -9,12 +9,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 
 from app.agent.confirm import ConfirmOutcome, confirm_task
-from app.agent.graph import GraphDeps, build_graph
+from app.agent.graph import GraphDeps, build_graph, thread_config
 from app.agent.persistence import open_checkpointer
 from app.agent.tasks import make_committer
 from app.retrieval.retriever import Retriever
@@ -25,15 +25,69 @@ logger = structlog.get_logger(__name__)
 CHECKPOINT_MAX_ROWS = 3
 
 
+StartStatus = Literal["awaiting_confirm", "completed"]
+
+
+@dataclass(frozen=True, slots=True)
+class StartOutcome:
+    """一次「从起点跑到停」的结果。
+
+    ``awaiting_confirm`` = 停在确认框上等人；``completed`` = 跑完了（含闲聊直接结束）。
+    ``question`` 直接来自 ``interrupt`` 载荷，前端照着弹框，不用自己拼文案。
+    """
+
+    status: StartStatus
+    thread_id: str
+    question: str | None = None
+    advice: str | None = None
+    task_id: str | None = None
+    stage: str | None = None
+    intent: str | None = None
+
+
 @dataclass(slots=True)
 class AgentRuntime:
-    """接口层只碰这三样：``confirm``、``ttl_seconds``、``saver_kind``。"""
+    """接口层只碰这几样：``start``、``confirm``、``ttl_seconds``、``saver_kind``。"""
 
     graph: Any
     store: CustomerStore
     ttl_seconds: int
     saver_kind: str
     _closer: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
+
+    async def start(
+        self, thread_id: str, task: str, customer_name: str | None = None
+    ) -> StartOutcome:
+        """从起点跑一次图。**这是内部方法，不对外开路由**。
+
+        和 ``confirm`` 的关系：``start`` 负责跑到暂停点，``confirm`` 负责从暂停点继续。
+        两者共用同一个 ``thread_id``——前端拿着它就能把两次请求接成一条会话。
+        """
+        payload: dict[str, Any] = {"task": task}
+        if customer_name:
+            payload["customer_name"] = customer_name
+        result = await self.graph.ainvoke(payload, thread_config(thread_id))
+        # 暂停信息只在 snapshot 上：values 里不会有 await_confirm 还没 return 的字段
+        snapshot = await self.graph.aget_state(thread_config(thread_id))
+        if snapshot.interrupts:
+            value = snapshot.interrupts[0].value
+            values = snapshot.values or {}
+            return StartOutcome(
+                status="awaiting_confirm",
+                thread_id=thread_id,
+                question=str(value.get("question", "")),
+                advice=str(value.get("advice", "")),
+                stage=values.get("stage"),
+                intent=values.get("intent"),
+            )
+        values = dict(result or {})
+        return StartOutcome(
+            status="completed",
+            thread_id=thread_id,
+            task_id=values.get("task_id"),
+            stage=values.get("stage"),
+            intent=values.get("intent"),
+        )
 
     async def confirm(self, thread_id: str, approved: bool) -> ConfirmOutcome:
         return await confirm_task(
@@ -64,6 +118,7 @@ async def build_agent_runtime(
     checkpoint_dsn: str | None,
     ttl_seconds: int,
     min_score: float = 0.0,
+    intents: dict[str, tuple[str, ...]] | None = None,
 ) -> AgentRuntime:
     """装配运行时。``checkpoint_dsn`` 为空时退回内存 saver，并在日志里明说。"""
 
@@ -116,6 +171,7 @@ async def build_agent_runtime(
         commit_task=make_committer(store),
         find_task=find_task,
         delete_task=delete_task,
+        intents=intents,
     )
     return AgentRuntime(
         graph=build_graph(deps, checkpointer=saver),

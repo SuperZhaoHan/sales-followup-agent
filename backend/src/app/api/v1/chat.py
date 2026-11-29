@@ -3,15 +3,25 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator
+from uuid import uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
+from app.agent.customer_match import extract_customer_name
 from app.agent.intent import classify_intent
 from app.agent.knowledge_answer import KnowledgeAnswer, answer_with_knowledge
+from app.agent.runtime import AgentRuntime, StartOutcome
 from app.agent.state import Intent
-from app.api.deps import get_domain, get_llm_gateway, get_retriever, get_settings
+from app.api.deps import (
+    get_agent_runtime,
+    get_domain,
+    get_llm_gateway,
+    get_retriever,
+    get_settings,
+    get_store,
+)
 from app.api.v1.schemas import (
     ChatEnvelope,
     ChatRequest,
@@ -27,10 +37,14 @@ from app.llm.gateway import LLMGateway
 from app.llm.prompts import PromptTemplate, get_template
 from app.retrieval.retriever import Retriever
 from app.risk.models import RiskSubject
+from app.store.sqlite_store import CustomerStore
 from app.tools.bootstrap import min_score_from
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+# 有副作用的意图：不交给模型直答，转图（图里才有确认与写库）
+WRITE_INTENTS = (Intent.CREATE_TASK, Intent.DELETE_TASK)
 
 
 def _resolve_template(payload: ChatRequest) -> PromptTemplate | None:
@@ -118,6 +132,28 @@ def _knowledge_envelope(
     )
 
 
+def _write_envelope(outcome: StartOutcome, settings: AppConfig, latency_ms: float) -> ChatEnvelope:
+    """「转图」的对外形状：不编话术，直接把图停下来的确认框原样交回去。
+
+    为什么 text 里不写"已为你创建"：这时库还没写，说"已经做了"就是假成功。
+    """
+    text = outcome.question or "这条指令我先记下了，但没有触发需要确认的动作。"
+    return ChatEnvelope(
+        data=ChatResponse(
+            text=text,
+            model=settings.llm.model,
+            provider="agent_graph",
+            usage=UsageResponse(input_tokens=0, output_tokens=0, total_tokens=0, cost_usd=0.0),
+            stop_reason="awaiting_confirm" if outcome.status == "awaiting_confirm" else "completed",
+            latency_ms=latency_ms,
+            llm_called=False,
+            status=outcome.status,
+            thread_id=outcome.thread_id,
+            confirm_question=outcome.question if outcome.status == "awaiting_confirm" else None,
+        )
+    )
+
+
 @router.post("", response_model=ChatEnvelope)
 async def chat(
     payload: ChatRequest,
@@ -126,15 +162,28 @@ async def chat(
     gateway: LLMGateway = Depends(get_llm_gateway),
     domain: DomainPack = Depends(get_domain),
     retriever: Retriever = Depends(get_retriever),
+    store: CustomerStore = Depends(get_store),
+    runtime: AgentRuntime = Depends(get_agent_runtime),
 ) -> ChatEnvelope:
     template = _resolve_template(payload)
     started = time.perf_counter()
 
-    # 只有「没指定模板」且「意图是知识类」才走检索：
-    # 模板一旦给了，提示词就由调用方接管，后端不往里塞资料块（否则两套约束打架）。
     if template is None:
         question = _last_user_text(payload)
-        if classify_intent(question, domain.intents) is Intent.ASK_KNOWLEDGE:
+        intent = classify_intent(question, domain.intents)
+
+        # ① 有副作用 → 转图。判据是「这一轮会不会改库」，不是「句子像不像提问」。
+        # 判错的代价不对称：读判成写只是多问一句；写判成读就是"假成功"，库没动还告诉人做了。
+        if intent in WRITE_INTENTS:
+            customer_name = extract_customer_name(question, store.list_contact_names())
+            thread_id = payload.thread_id or f"chat-{uuid4().hex}"
+            outcome = await runtime.start(thread_id, question, customer_name)
+            return _write_envelope(
+                outcome, settings, round((time.perf_counter() - started) * 1000, 2)
+            )
+
+        # ② 只读知识 → 检索 + 带引用作答（不弹确认，读不该打扰人）
+        if intent is Intent.ASK_KNOWLEDGE:
             answer = await answer_with_knowledge(
                 question=question,
                 retriever=retriever,

@@ -62,6 +62,7 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
             checkpoint_dsn=settings.agent.checkpoint_dsn,
             ttl_seconds=settings.agent.confirm_ttl_seconds,
             min_score=settings.retrieval.min_score or 0.0,
+            intents=dict(domain.intents),
         )
 
         application.state.domain = domain

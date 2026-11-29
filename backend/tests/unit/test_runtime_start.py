@@ -1,0 +1,90 @@
+"""图的「发起」：从起点跑到暂停点，再由 confirm 接着写。
+
+这是本轮最关键的一条可失败用例：如果 ``start`` 只是换了名字的空壳，
+下面第一条断言（跑完仍是 0 次写库）就会在"提前写库"的实现上挂掉。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.agent.graph import GraphDeps, build_graph
+from app.agent.runtime import AgentRuntime
+from app.store.sqlite_store import CustomerStore
+
+TASK_CREATE = "给张伟建个提醒，下周三续保"
+# 这份词表与 insurance pack 同义：单测不读 pack 文件，就不该依赖 pack 的现状
+INTENTS = {"create_task": ("建个提醒", "提醒我"), "delete_task": ("删了",)}
+TASK_CHITCHAT = "你好，今天天气不错"
+
+
+class RecordingDeps:
+    def __init__(self) -> None:
+        self.commits: list[Mapping[str, str]] = []
+
+    async def lookup_customer(self, name: str) -> str:
+        return "张伟，保单 2026-12-05 到期，状态 in_grace"
+
+    async def retrieve_knowledge(self, query: str) -> str:
+        return "续保核保期 15 天"
+
+    async def commit_task(self, payload: Mapping[str, str]) -> str:
+        self.commits.append(dict(payload))
+        return f"tk-{len(self.commits)}"
+
+    def deps(self) -> GraphDeps:
+        return GraphDeps(
+            lookup_customer=self.lookup_customer,
+            retrieve_knowledge=self.retrieve_knowledge,
+            commit_task=self.commit_task,
+            intents=INTENTS,
+        )
+
+
+def make_runtime(recorder: RecordingDeps) -> AgentRuntime:
+    return AgentRuntime(
+        graph=build_graph(recorder.deps(), checkpointer=InMemorySaver()),
+        store=CustomerStore(":memory:").open(),
+        ttl_seconds=300,
+        saver_kind="memory",
+    )
+
+
+async def test_start_stops_at_confirm_without_writing() -> None:
+    recorder = RecordingDeps()
+    runtime = make_runtime(recorder)
+
+    outcome = await runtime.start("t-31a", TASK_CREATE, "张伟")
+
+    assert outcome.status == "awaiting_confirm"
+    assert outcome.thread_id == "t-31a"
+    assert "确认创建任务" in (outcome.question or "")
+    assert "张伟" in (outcome.question or "")
+    assert recorder.commits == [], "停下来的意思是：还没写库"
+
+
+async def test_confirm_after_start_commits_once() -> None:
+    recorder = RecordingDeps()
+    runtime = make_runtime(recorder)
+    await runtime.start("t-31b", TASK_CREATE, "张伟")
+
+    result = await runtime.confirm("t-31b", True)
+
+    assert result.status == "confirmed"
+    assert len(recorder.commits) == 1
+    assert recorder.commits[0]["customer_name"] == "张伟"
+
+
+async def test_chitchat_start_completes_without_confirm() -> None:
+    """闲聊不该弹确认框：跑完即结束，不能停在 interrupt 上等一个没人要的点击。"""
+
+    recorder = RecordingDeps()
+    runtime = make_runtime(recorder)
+
+    outcome = await runtime.start("t-31c", TASK_CHITCHAT)
+
+    assert outcome.status == "completed"
+    assert outcome.question is None
+    assert recorder.commits == []

@@ -267,6 +267,15 @@ class CustomerStore:
     def contact_count(self) -> int:
         return int(self.conn.execute("SELECT COUNT(*) FROM contacts").fetchone()[0])
 
+    def list_contact_names(self) -> tuple[str, ...]:
+        """已知客户名，按长度倒序：给"从一句话里认人"用。
+
+        返回元组而不是列表：调用方只该拿去匹配，不该顺手改。
+        长度倒序是调用方的排序提示，"张伟" 与 "张伟民" 同句时长的先匹配上。
+        """
+        rows = self.conn.execute("SELECT name FROM contacts ORDER BY length(name) DESC").fetchall()
+        return tuple(str(row[0]) for row in rows)
+
     # ------------------------------------------------------------------ 跟进任务
 
     def add_task(
