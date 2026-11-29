@@ -21,6 +21,7 @@ pytest.importorskip("langgraph.checkpoint.postgres", reason="需要 langgraph-ch
 from psycopg import AsyncConnection  # noqa: E402
 
 from app.agent.graph import GraphDeps, build_graph, resume, thread_config  # noqa: E402
+from app.agent.knowledge_answer import KnowledgeAnswer  # noqa: E402
 from app.agent.persistence import (  # noqa: E402
     ThreadIndex,
     open_checkpointer,
@@ -51,11 +52,27 @@ class RecordingDeps:
         self.commits.append(dict(payload))
         return f"task-{len(self.commits)}"
 
+    async def answer_question(
+        self, question: str, *, use_knowledge: bool, subject: object
+    ) -> KnowledgeAnswer:
+        # 这条用例只关心状态能不能扛重启，回答内容用固定串即可；
+        # 但读路径必须装配，否则 answer 节点会报「读路径未装配」。
+        return KnowledgeAnswer(
+            text="张伟目前在犹豫期内",
+            hits=(),
+            citations=(),
+            traceable=None,
+            refused=False,
+            llm_called=False,
+            dropped_labels=(),
+        )
+
     def deps(self) -> GraphDeps:
         return GraphDeps(
             lookup_customer=self.lookup_customer,
             retrieve_knowledge=self.retrieve_knowledge,
             commit_task=self.commit_task,
+            answer_question=self.answer_question,
         )
 
 
@@ -172,7 +189,8 @@ async def test_rebuild_restores_index_from_checkpoints(index: ThreadIndex) -> No
     row_done = await index.get(done)
     row_paused = await index.get(paused)
     assert row_done is not None and row_paused is not None
-    assert row_done["last_node"] == "draft_advice"
+    # 读也走同一张图之后，只读线程的最后一个节点是 answer（以前是 draft_advice）
+    assert row_done["last_node"] == "answer"
     assert row_paused["status"] == TaskStage.AWAITING_CONFIRM.value
     assert row_paused["last_node"] == "await_confirm"
     assert row_paused["customer_name"] == "张伟"
