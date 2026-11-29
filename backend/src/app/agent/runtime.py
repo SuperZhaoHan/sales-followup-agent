@@ -14,7 +14,7 @@ from typing import Any, Literal
 import structlog
 
 from app.agent.confirm import ConfirmOutcome, confirm_task
-from app.agent.graph import GraphDeps, build_graph, thread_config
+from app.agent.graph import GraphDeps, build_graph, new_trace_id, thread_config
 from app.agent.knowledge_answer import answer_plain, answer_with_knowledge
 from app.agent.persistence import open_checkpointer
 from app.agent.tasks import make_committer
@@ -41,6 +41,8 @@ class StartOutcome:
 
     status: StartStatus
     thread_id: str
+    # 这次请求的轨迹号。对外返回它是为了让「答了些什么」能对上「内部走了哪几步」
+    trace_id: str = ""
     question: str | None = None
     advice: str | None = None
     task_id: str | None = None
@@ -55,6 +57,7 @@ class AskOutcome:
     status: str
     thread_id: str
     text: str
+    trace_id: str = ""
     # None = 这一轮根本没检索（闲聊）；() = 检索了但一条没召回
     retrieved: tuple[dict[str, Any], ...] | None = None
     traceable: float | None = None
@@ -93,7 +96,10 @@ class AgentRuntime:
         payload: dict[str, Any] = {"task": task}
         if customer_name:
             payload["customer_name"] = customer_name
-        result = await self.graph.ainvoke(payload, thread_config(thread_id, subject))
+        trace_id = new_trace_id()
+        result = await self.graph.ainvoke(
+            payload, thread_config(thread_id, subject=subject, trace_id=trace_id)
+        )
         # 暂停信息只在 snapshot 上：values 里不会有 await_confirm 还没 return 的字段
         snapshot = await self.graph.aget_state(thread_config(thread_id))
         if snapshot.interrupts:
@@ -102,6 +108,7 @@ class AgentRuntime:
             return StartOutcome(
                 status="awaiting_confirm",
                 thread_id=thread_id,
+                trace_id=trace_id,
                 question=str(value.get("question", "")),
                 advice=str(value.get("advice", "")),
                 stage=values.get("stage"),
@@ -111,6 +118,7 @@ class AgentRuntime:
         return StartOutcome(
             status="completed",
             thread_id=thread_id,
+            trace_id=trace_id,
             task_id=values.get("task_id"),
             stage=values.get("stage"),
             intent=values.get("intent"),
@@ -124,11 +132,15 @@ class AgentRuntime:
         读请求也会写一条 checkpoint（这是「一个循环」的代价），换来的是：
         读和写共用一条轨迹、同一份 thread_id、同一套留痕。
         """
-        result = await self.graph.ainvoke({"task": question}, thread_config(thread_id, subject))
+        trace_id = new_trace_id()
+        result = await self.graph.ainvoke(
+            {"task": question}, thread_config(thread_id, subject=subject, trace_id=trace_id)
+        )
         values = dict(result or {})
         return AskOutcome(
             status="completed",
             thread_id=thread_id,
+            trace_id=trace_id,
             text=str(values.get("answer", "")),
             retrieved=(
                 tuple(values.get("retrieved") or ()) if values.get("retrieval_ran", False) else None
@@ -151,6 +163,7 @@ class AgentRuntime:
             thread_id,
             approved,
             ttl_seconds=self.ttl_seconds,
+            trace_id=new_trace_id(),
         )
 
     async def aclose(self) -> None:
@@ -253,7 +266,7 @@ async def build_agent_runtime(
         intents=intents,
     )
     return AgentRuntime(
-        graph=build_graph(deps, checkpointer=saver),
+        graph=build_graph(deps, checkpointer=saver, recorder=store.record_run),
         store=store,
         ttl_seconds=ttl_seconds,
         saver_kind=saver_kind,

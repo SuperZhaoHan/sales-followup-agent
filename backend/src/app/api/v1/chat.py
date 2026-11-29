@@ -129,6 +129,7 @@ def _answer_envelope(outcome: AskOutcome, settings: AppConfig, latency_ms: float
             llm_called=outcome.llm_called,
             status="answered",
             thread_id=outcome.thread_id,
+            trace_id=outcome.trace_id,
         )
     )
 
@@ -150,6 +151,7 @@ def _write_envelope(outcome: StartOutcome, settings: AppConfig, latency_ms: floa
             llm_called=False,
             status=outcome.status,
             thread_id=outcome.thread_id,
+            trace_id=outcome.trace_id,
             confirm_question=outcome.question if outcome.status == "awaiting_confirm" else None,
         )
     )
@@ -188,6 +190,7 @@ async def chat(
                 question=question,
                 answer=outcome.question or "",
                 meta={
+                    "trace_id": outcome.trace_id,
                     "status": outcome.status,
                     "intent": outcome.intent,
                     "customer_name": customer_name,
@@ -208,6 +211,7 @@ async def chat(
             question=question,
             answer=answered.text,
             meta={
+                "trace_id": answered.trace_id,
                 "status": "answered",
                 # 与对外响应同一个口径：没调模型时用配置值，避免库里是空串、接口是另一个值
                 "model": answered.model or settings.llm.model,
@@ -278,6 +282,7 @@ async def chat_stream(
                 question=question,
                 answer=outcome.question or "",
                 meta={
+                    "trace_id": outcome.trace_id,
                     "status": outcome.status,
                     "intent": outcome.intent,
                     "customer_name": customer_name,
@@ -325,6 +330,7 @@ async def chat_stream(
             question=question,
             answer=asked.text,
             meta={
+                "trace_id": asked.trace_id,
                 "status": "answered",
                 "model": asked.model or settings.llm.model,
                 "provider": asked.provider,

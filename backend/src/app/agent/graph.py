@@ -16,13 +16,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import operator
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, TypedDict
+from uuid import uuid4
 
+import structlog
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
@@ -32,6 +38,8 @@ from app.agent.state import Intent, TaskStage
 from app.core.errors import BusinessRuleError, InternalError
 from app.llm.base import LLMUsage
 from app.risk.models import RiskSubject
+
+logger = structlog.get_logger(__name__)
 
 
 class GraphState(TypedDict, total=False):
@@ -99,24 +107,123 @@ NODE_NAMES: tuple[str, ...] = (
 # 只有这两个意图会改数据：判据是「有没有副作用」，不是「句子像不像问句」
 WRITE_INTENTS: tuple[str, ...] = (Intent.CREATE_TASK.value, Intent.DELETE_TASK.value)
 
+# 节点之间传「这次请求是谁发的、叫哪条轨迹」，都走 configurable，不进 state。
+# 理由：它们是请求上下文，存档下来既没用又会让 checkpoint 变胖。
+RunRecorder = Callable[..., Any]
+ToolName = str | Callable[[GraphState], str | None] | None
 
-def thread_config(thread_id: str, subject: RiskSubject | None = None) -> dict[str, Any]:
+
+def new_trace_id() -> str:
+    """一次请求的身份证。与 ``tk-``（业务待办）刻意分开命名，避免两种「任务号」串味。"""
+
+    return "tr-" + uuid4().hex[:12]
+
+
+def thread_config(
+    thread_id: str, *, subject: RiskSubject | None = None, trace_id: str | None = None
+) -> dict[str, Any]:
     """LangGraph 的「会话钥匙」。同一个 thread_id + 同一个 saver 才能续上状态。
 
-    ``subject`` 是「这次请求是谁发的」，挂进 configurable 而不是 state：
-    它是请求上下文，不是业务状态，不该被存档、也不该影响节点路由。
+    ``subject`` 是「这次请求是谁发的」、``trace_id`` 是「这次请求叫什么」，
+    两者都挂进 configurable 而不是 state：请求上下文不该被存档、也不该影响节点路由。
+
+    两个参数都强制关键字传：位置传错时（把 subject 当 trace_id）不会报错，
+    只会静默地不记账——这种错最难发现。
     """
 
     configurable: dict[str, Any] = {"thread_id": thread_id}
     if subject is not None:
         configurable["subject"] = subject
+    if trace_id is not None:
+        configurable["trace_id"] = trace_id
     return {"configurable": configurable}
 
 
-def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = None) -> Any:
+def _usage_of(state: Mapping[str, Any]) -> tuple[int, float]:
+    """从状态里读「到目前为止花了多少」。返回值是累计量，节点行要的是增量。"""
+
+    tokens = int(state.get("usage_input", 0)) + int(state.get("usage_output", 0))
+    return tokens, float(state.get("usage_cost", 0.0))
+
+
+def _traced_node(
+    name: str,
+    fn: Callable[..., Awaitable[dict[str, Any]]],
+    *,
+    tool: ToolName,
+    recorder: RunRecorder | None,
+) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """给节点套一层计时与记账，节点本身一行不改。
+
+    为什么在这里包、不在每个节点里各写一遍：记账是横切关注点（cross-cutting），
+    写进业务节点之后，加一个节点就会漏记一次。包在 ``add_node`` 这一处，漏不掉。
+
+    三个必须成立的性质：
+    - **增量而不是累计**：进出各读一次 usage，差值是这一节点花的；直接记累计会重复求和。
+    - **失败也留一行**：异常时照样写 ``status=error``，否则「失败任务一步都没走」
+      在统计里会和「任务不存在」长得一样，成功率的分母就错了。
+    - **记账失败不拖垮对话**：写库挂了只告警，用户照常拿到回答。
+    """
+
+    takes_config = len(inspect.signature(fn).parameters) > 1
+
+    # 注解必须是 ``RunnableConfig``（不带 ``| None``）：LangGraph 按注解判断
+    # 「要不要把 config 传给这个节点」，写成 Optional 它会认为不要，于是 trace_id 永远拿不到。
+    async def traced(state: GraphState, config: RunnableConfig) -> dict[str, Any]:
+        configurable: Mapping[str, Any] = dict((config or {}).get("configurable") or {})
+        trace_id = str(configurable.get("trace_id") or "")
+        thread_id = str(configurable.get("thread_id") or "")
+        subject = configurable.get("subject")
+        tenant_id = getattr(subject, "tenant_id", None) if subject is not None else None
+
+        before_tokens, before_cost = _usage_of(state)
+        started = time.perf_counter()
+        out: dict[str, Any] | None = None
+        status = "ok"
+        try:
+            out = await (fn(state, config) if takes_config else fn(state))
+            return out
+        except GraphInterrupt:
+            # 暂停是正常流程（await_confirm 就该停在这），不是失败；标成 error 会让
+            # 成功率统计把「等人确认」算成「跑挂了」。
+            raise
+        except BaseException:
+            status = "error"
+            raise
+        finally:
+            # trace 为空 = 这条链路没接观测（老测试、脚本），直接不写，别造半条轨迹
+            if trace_id and recorder is not None:
+                after_tokens, after_cost = _usage_of({**state, **(out or {})})
+                tool_name = tool(state) if callable(tool) else tool
+                try:
+                    await asyncio.to_thread(
+                        recorder,
+                        trace_id=trace_id,
+                        thread_id=thread_id,
+                        node=name,
+                        tool=tool_name,
+                        tokens=max(after_tokens - before_tokens, 0),
+                        cost_usd=max(after_cost - before_cost, 0.0),
+                        duration_ms=(time.perf_counter() - started) * 1000,
+                        status=status,
+                        tenant_id=tenant_id,
+                    )
+                except Exception as exc:  # noqa: BLE001 - 记账失败不能变成请求失败
+                    logger.warning("agent_run_record_failed", node=name, error=str(exc))
+
+    return traced
+
+
+def build_graph(
+    deps: GraphDeps,
+    *,
+    checkpointer: BaseCheckpointSaver | None = None,
+    recorder: RunRecorder | None = None,
+) -> Any:
     """编译出可执行的图。``checkpointer`` 决定「暂停后还能不能接着跑」。
 
     2.1 用 ``InMemorySaver``；2.2 换成 Postgres，节点代码一行都不改。
+    ``recorder`` 是节点记账的落库函数，为空时不记——单测只关心路由，不需要库。
     """
 
     async def classify_intent_node(state: GraphState) -> dict[str, Any]:
@@ -270,14 +377,30 @@ def build_graph(deps: GraphDeps, *, checkpointer: BaseCheckpointSaver | None = N
         return "done"
 
     builder: StateGraph = StateGraph(GraphState)
-    builder.add_node("classify_intent", classify_intent_node)
-    builder.add_node("fetch_customer", fetch_customer_node)
-    builder.add_node("retrieve_knowledge", retrieve_knowledge_node)
-    builder.add_node("answer", answer_node)
-    builder.add_node("resolve_target", resolve_target_node)
-    builder.add_node("draft_advice", draft_advice_node)
-    builder.add_node("await_confirm", await_confirm_node)
-    builder.add_node("commit_task", commit_task_node)
+
+    def add(name: str, node: Callable[..., Any], tool: ToolName = None) -> None:
+        """唯一的节点注册口：包裹与工具标注都在这里，节点函数体保持纯业务。
+
+        ``tool`` 只填**注册表里真实存在的工具名**。``answer`` 走的是注入的 callable、
+        ``classify_intent`` 是本地规则，都不虚报一个工具名——观测数据不能为了让表好看而编。
+        """
+
+        builder.add_node(name, _traced_node(name, node, tool=tool, recorder=recorder))
+
+    add("classify_intent", classify_intent_node)
+    add("fetch_customer", fetch_customer_node, "customer_profile")
+    add("retrieve_knowledge", retrieve_knowledge_node, "knowledge_search")
+    add("answer", answer_node)
+    add("resolve_target", resolve_target_node)
+    add("draft_advice", draft_advice_node)
+    add("await_confirm", await_confirm_node)
+    add(
+        "commit_task",
+        commit_task_node,
+        lambda state: (
+            "delete_task" if state["intent"] == Intent.DELETE_TASK.value else "create_task"
+        ),
+    )
 
     builder.add_edge(START, "classify_intent")
     builder.add_conditional_edges(

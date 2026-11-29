@@ -75,6 +75,8 @@ class ChatResponse(BaseModel):
     # answered = 直接答完；awaiting_confirm = 停在确认框；completed = 图跑完了
     status: str = "answered"
     thread_id: str | None = None
+    # 这次请求的轨迹号：拿它去 runs 表能查出内部走了哪几个节点
+    trace_id: str | None = None
     # 待确认时前端照这句弹框，不要自己拼文案（文案口径在图的 interrupt 里）
     confirm_question: str | None = None
 

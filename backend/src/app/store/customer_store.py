@@ -16,6 +16,7 @@ Postgres 是可选项：需要多副本、行级权限、备份与时间点恢�
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import sqlite3
 import threading
@@ -24,6 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import yaml
 
@@ -86,6 +88,21 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_messages_thread_seq ON messages(thread_id, seq);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, seq);
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    seq BIGINT NOT NULL,
+    trace_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    node TEXT NOT NULL,
+    tool TEXT,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+    duration_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ok',
+    tenant_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_runs_trace ON runs(trace_id, seq);
 """
 
 # 白名单：表名/列名不参与 SQL 拼接，静态扫描（bandit B608）也不会报
@@ -153,6 +170,9 @@ _INSERT_DECISION_IGNORE: dict[Vendor, str] = {
 
 SEQ_RETRIES = 5
 
+# 进程内单调计数：给 runs 的同一轨迹排序用（时间戳在同一毫秒内不可靠）
+_RUN_SEQ = itertools.count(1)
+
 
 @dataclass(frozen=True, slots=True)
 class Message:
@@ -164,6 +184,28 @@ class Message:
     role: str
     content: str
     meta: dict[str, object]
+    tenant_id: str | None
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    """一次任务里一个节点的记账行。
+
+    与 ``Message`` 的区别：消息是「人和系统说了什么」，run 是「系统内部做了什么」。
+    前者要给人看、按轮存；后者要给统计用、按节点存——所以它是一张窄表，不是一段 JSON。
+    """
+
+    id: str
+    seq: int
+    trace_id: str
+    thread_id: str
+    node: str
+    tool: str | None
+    tokens: int
+    cost_usd: float
+    duration_ms: float
+    status: str
     tenant_id: str | None
     created_at: str
 
@@ -665,6 +707,88 @@ class CustomerStore:
         row = self._execute("SELECT count(*) AS count FROM actions").fetchone()
         return int(row["count"]) if row else 0
 
+    def record_run(
+        self,
+        *,
+        trace_id: str,
+        thread_id: str,
+        node: str,
+        tool: str | None = None,
+        tokens: int = 0,
+        cost_usd: float = 0.0,
+        duration_ms: float = 0.0,
+        status: str = "ok",
+        tenant_id: str | None = None,
+    ) -> Run:
+        """写一行节点记账。
+
+        ``id`` 用随机后缀而不是哈希派生：同一个节点在恢复/重试时会重跑，
+        哈希派生会撞主键、把后一次的结果丢掉；这里不要求幂等，要求「一次不漏」。
+        """
+
+        run_id = "run-" + uuid4().hex[:12]
+        # 排序不能靠时间戳：一轮对话的几个节点可能落在同一毫秒里，秒/毫秒都不可靠。
+        # 这里用进程内单调计数，跨进程同一条轨迹的顺序靠 created_at 兜底（见 runs_for）。
+        seq = next(_RUN_SEQ)
+        created_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+        self._execute(
+            "INSERT INTO runs "
+            "(id, seq, trace_id, thread_id, node, tool, tokens, cost_usd, duration_ms, status, "
+            "tenant_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                run_id,
+                seq,
+                trace_id,
+                thread_id,
+                node,
+                tool,
+                tokens,
+                cost_usd,
+                duration_ms,
+                status,
+                tenant_id,
+                created_at,
+            ),
+        )
+        return Run(
+            id=run_id,
+            seq=seq,
+            trace_id=trace_id,
+            thread_id=thread_id,
+            node=node,
+            tool=tool,
+            tokens=tokens,
+            cost_usd=cost_usd,
+            duration_ms=duration_ms,
+            status=status,
+            tenant_id=tenant_id,
+            created_at=created_at,
+        )
+
+    def runs_for(self, trace_id: str) -> tuple[Run, ...]:
+        """按 ``trace_id`` 取回一条轨迹的全部节点，顺序就是实际执行顺序。
+
+        排序键用 ``created_at`` + ``id``：毫秒级时间戳在同一节点重复时不保证唯一，
+        补一个主键兜底，保证同一份数据两次查询顺序一致。
+        """
+
+        rows = self._execute(
+            "SELECT * FROM runs WHERE trace_id = ? ORDER BY seq, created_at, id", (trace_id,)
+        ).fetchall()
+        return tuple(_to_run(row) for row in rows)
+
+    def runs_for_thread(self, thread_id: str) -> tuple[Run, ...]:
+        """按会话取回它名下所有轨迹行，用于「这条会话内部都干了什么」的审计。
+
+        排序按会话内自增的 ``created_at``：同一毫秒内靠主键兜底，保证顺序稳定。
+        """
+
+        rows = self._execute(
+            "SELECT * FROM runs WHERE thread_id = ? ORDER BY seq, created_at, id", (thread_id,)
+        ).fetchall()
+        return tuple(_to_run(row) for row in rows)
+
     def raw_rows(self, table: str) -> Iterable[Mapping[str, Any]]:
         """原样返回表里的行——只给测试用。"""
         query = _RAW_QUERIES.get(table)
@@ -684,6 +808,23 @@ class CustomerStore:
         import psycopg
 
         return (sqlite3.IntegrityError, psycopg.errors.UniqueViolation)
+
+
+def _to_run(row: Mapping[str, Any]) -> Run:
+    return Run(
+        id=str(row["id"]),
+        seq=int(row["seq"]),
+        trace_id=str(row["trace_id"]),
+        thread_id=str(row["thread_id"]),
+        node=str(row["node"]),
+        tool=None if row["tool"] is None else str(row["tool"]),
+        tokens=int(row["tokens"]),
+        cost_usd=float(row["cost_usd"]),
+        duration_ms=float(row["duration_ms"]),
+        status=str(row["status"]),
+        tenant_id=None if row["tenant_id"] is None else str(row["tenant_id"]),
+        created_at=str(row["created_at"]),
+    )
 
 
 def _to_contact(row: Mapping[str, Any]) -> Contact:

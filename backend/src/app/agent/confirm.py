@@ -99,6 +99,7 @@ async def confirm_task(
     approved: bool,
     *,
     ttl_seconds: int,
+    trace_id: str | None = None,
     now: float | None = None,
 ) -> ConfirmOutcome:
     """确认/拒绝一次待确认动作；超时则默认拒绝并留审计。
@@ -113,7 +114,8 @@ async def confirm_task(
     if recorded is not None:
         return _replay(recorded)
 
-    config = thread_config(thread_id)
+    # 确认本身也是一次请求，值得有自己的轨迹号：否则 commit_task 那一步无处可查
+    config = thread_config(thread_id, trace_id=trace_id)
     snapshot = await graph.aget_state(config)
 
     # 没有待确认的 interrupt：要么线程不存在，要么已经处理过了
