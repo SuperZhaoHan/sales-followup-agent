@@ -314,13 +314,30 @@ async def chat_stream(
     template_fingerprint = template.fingerprint() if template else None
 
     # 读分支也走同一个循环；真逐字流式要 answer 节点支持 stream，这一步先给整段
-    asked = (
-        await runtime.ask(
-            payload.thread_id or f"chat-{uuid4().hex}", _last_user_text(payload), subject
+    question = _last_user_text(payload)
+    thread_id = payload.thread_id or f"chat-{uuid4().hex}"
+    asked = await runtime.ask(thread_id, question, subject) if template is None else None
+    if asked is not None:
+        record_turn(
+            store,
+            thread_id=thread_id,
+            question=question,
+            answer=asked.text,
+            meta={
+                "status": "answered",
+                "model": asked.model,
+                "provider": asked.provider,
+                "input_tokens": asked.usage_input,
+                "output_tokens": asked.usage_output,
+                "cost_usd": asked.usage_cost,
+                "retrieved": [chunk.get("chunk_id") for chunk in (asked.retrieved or ())],
+                "traceable": asked.traceable,
+                "refused": asked.refused,
+                "llm_called": asked.llm_called,
+                "channel": "stream",
+            },
+            tenant_id=payload.tenant_id,
         )
-        if template is None
-        else None
-    )
 
     async def event_stream() -> AsyncIterator[str]:
         started = time.perf_counter()

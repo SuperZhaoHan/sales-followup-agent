@@ -73,6 +73,40 @@ def test_long_question_is_not_truncated(app: FastAPI, client: TestClient) -> Non
     assert len(messages[0].content) > 200
 
 
+def test_stream_read_also_records(app: FastAPI, client: TestClient) -> None:
+    """流式和普通请求是两条代码分支，漏一个就有一条会话查不到。"""
+
+    response = client.post(
+        "/v1/chat/stream",
+        json={
+            "thread_id": "t-msg-stream",
+            "messages": [{"role": "user", "content": "百万医疗的免赔额是多少"}],
+        },
+    )
+    assert response.status_code == 200
+
+    messages = app.state.store.list_messages("t-msg-stream")
+    assert [message.role for message in messages] == ["user", "assistant"]
+    assert messages[1].meta["channel"] == "stream"
+
+
+def test_stream_write_also_records(app: FastAPI, client: TestClient) -> None:
+    """写动作在流式里只发一帧 awaiting_confirm，但会话里必须留两条。"""
+
+    client.post(
+        "/v1/chat/stream",
+        json={
+            "thread_id": "t-msg-stream-write",
+            "messages": [{"role": "user", "content": "给张伟建个提醒，下周三续保"}],
+        },
+    )
+
+    messages = app.state.store.list_messages("t-msg-stream-write")
+    assert [message.role for message in messages] == ["user", "assistant"]
+    assert messages[1].meta["status"] == "awaiting_confirm"
+    assert messages[1].meta["channel"] == "stream"
+
+
 def test_message_write_failure_does_not_break_answer(
     app: FastAPI, client: TestClient, monkeypatch: Any
 ) -> None:
