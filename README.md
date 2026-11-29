@@ -30,6 +30,7 @@
 | 对话流水 `messages`：原文 + 证据（模型/token/费用/召回 id/引用率），读写共用 `thread_id` | 已实现 | `benchmarks/2026-11-29-messages/` |
 | 操作审计 `actions`：一次写操作一行，幂等键 + 部分唯一索引 | 已实现 | `benchmarks/2026-11-28-idempotent-replay/` |
 | 状态持久化：`InMemorySaver` / `AsyncPostgresSaver` 可切换 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
+| 业务库双后端：SQLite（默认）/ Postgres（可选），同一套 store 接口，契约用例两边都跑 | 已实现 | `tests/integration/test_store_contract.py` |
 | 风控链：限流 / 配额 / 预算 / 注入检测 / 模型白名单 / 熔断 | 已实现 | — |
 | 观测：首字延迟、token、费用、往返耗时写日志与指标 | 已实现 | — |
 | 前端控制台：流式渲染、确认按钮、调用详情 | 已实现 | `frontend/assets/app.js` |
@@ -78,6 +79,17 @@ cd deploy && docker compose up --build
 后端默认 `LLM_PROVIDER=fake`，不配密钥即可跑通全链路。接真模型改
 `backend/config/local.yaml` 的 `llm.provider`，密钥用 `secret://` 引用挂载。
 
+业务库默认 SQLite（`backend/data/app.db`，零外部依赖）。要切 Postgres，改两行配置即可：
+
+```yaml
+app:
+  store_driver: postgres
+  store_dsn: postgresql://postgres:secret@localhost:5432/app
+```
+
+容器部署时镜像还要带 `pg` 扩展：`--build-arg EXTRAS="anthropic,redis,otel,graph,pg"`。
+切过去之后 `store_path` 不再参与读写，五张业务表都落在一个库里，不会出现半张在文件、半张在库。
+
 ## 目录
 
 ```
@@ -96,8 +108,9 @@ cd deploy && docker compose up --build
 
 ## 已知边界
 
-- 业务事实（`contacts / assets / tasks / actions / messages`）在单文件 SQLite，`seq` 依赖写锁；
-  向量索引在 Postgres + pgvector，checkpoint 可切 Postgres；业务表迁 Postgres 需换序列与行锁语义；
+- 业务库默认单文件 SQLite（`seq` 靠进程内写锁）；可切 Postgres，但**默认不是它**：
+  多副本、行级权限、备份/PITR 这些要求出现时才该切，切换后 `seq` 靠唯一索引冲突重试；
+- 向量索引在 Postgres + pgvector，checkpoint 可切 Postgres，三处存储各自独立；
 - `agent.checkpoint_dsn` 默认空 → `InMemorySaver`，重启丢线程，挂起的确认会变成「查不到」；
 - `messages` 原文保留 90 天的策略已定口径，**清理任务未实现**；
 - 确认只支持「同意 / 拒绝」，不支持改参数后再批；
