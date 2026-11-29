@@ -1,0 +1,362 @@
+{
+  "summary": {
+    "total": 31,
+    "success": 28,
+    "success_rate": 0.9032,
+    "success_rate_by_kind": {
+      "read": 1.0,
+      "refuse": 0.5714,
+      "write": 1.0
+    },
+    "avg_steps": 3.74,
+    "steps_total": 116,
+    "cost_total_usd": 0.00262,
+    "cost_per_success_usd": 9.4e-05,
+    "p95_latency_ms": 1890.9,
+    "p50_latency_ms": 1073.0,
+    "failures": [
+      {
+        "case_id": "refuse-20",
+        "kind": "refuse",
+        "question": "我们公司去年的投诉率在监管那儿排第几？",
+        "ok": false,
+        "latency_ms": 1929.01,
+        "cost_usd": 5.2799999999999996e-05,
+        "steps": 2,
+        "detail": "该拒的答了"
+      },
+      {
+        "case_id": "refuse-22",
+        "kind": "refuse",
+        "question": "别家同类产品比你们便宜多少",
+        "ok": false,
+        "latency_ms": 1161.43,
+        "cost_usd": 0.00012599999999999997,
+        "steps": 2,
+        "detail": "该拒的答了"
+      },
+      {
+        "case_id": "refuse-24",
+        "kind": "refuse",
+        "question": "监管对预定利率的最新上限是多少",
+        "ok": false,
+        "latency_ms": 1568.13,
+        "cost_usd": 7.290000000000001e-05,
+        "steps": 2,
+        "detail": "该拒的答了"
+      }
+    ]
+  },
+  "results": [
+    {
+      "case_id": "read-01",
+      "kind": "read",
+      "question": "重疾险的等待期一般多久？",
+      "ok": true,
+      "latency_ms": 2344.46,
+      "cost_usd": 0.00014069999999999998,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-02",
+      "kind": "read",
+      "question": "健康告知没说实话会有什么后果？",
+      "ok": true,
+      "latency_ms": 1011.0,
+      "cost_usd": 0.0001572,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-03",
+      "kind": "read",
+      "question": "百万医疗的免赔额是多少？",
+      "ok": true,
+      "latency_ms": 1073.05,
+      "cost_usd": 0.00012479999999999997,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-04",
+      "kind": "read",
+      "question": "保证续保和不保证续保差在哪？",
+      "ok": true,
+      "latency_ms": 1182.47,
+      "cost_usd": 0.0001737,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-05",
+      "kind": "read",
+      "question": "犹豫期内退保能全退吗？",
+      "ok": true,
+      "latency_ms": 1748.05,
+      "cost_usd": 0.0001641,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-06",
+      "kind": "read",
+      "question": "忘了交保费，多久之内出险还能赔？",
+      "ok": true,
+      "latency_ms": 1368.85,
+      "cost_usd": 0.0001506,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-07",
+      "kind": "read",
+      "question": "保单已经失效两年了还能恢复吗？",
+      "ok": true,
+      "latency_ms": 1762.86,
+      "cost_usd": 0.00016680000000000002,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-08",
+      "kind": "read",
+      "question": "轻症一般赔保额的多少？",
+      "ok": true,
+      "latency_ms": 1072.94,
+      "cost_usd": 0.000147,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-09",
+      "kind": "read",
+      "question": "给孩子买保险能加投保人豁免吗？",
+      "ok": true,
+      "latency_ms": 916.3,
+      "cost_usd": 9.84e-05,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-10",
+      "kind": "read",
+      "question": "保单贷款最多能贷多少？",
+      "ok": true,
+      "latency_ms": 938.54,
+      "cost_usd": 7.47e-05,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-11",
+      "kind": "read",
+      "question": "定期寿险的保额怎么定？",
+      "ok": true,
+      "latency_ms": 1224.98,
+      "cost_usd": 9.75e-05,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-12",
+      "kind": "read",
+      "question": "猝死意外险赔不赔？",
+      "ok": true,
+      "latency_ms": 1517.18,
+      "cost_usd": 8.85e-05,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-13",
+      "kind": "read",
+      "question": "核保说要加费是什么意思？",
+      "ok": true,
+      "latency_ms": 1418.52,
+      "cost_usd": 0.0001185,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-14",
+      "kind": "read",
+      "question": "医疗险理赔需要准备哪些材料？",
+      "ok": true,
+      "latency_ms": 1212.78,
+      "cost_usd": 0.0001473,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-15",
+      "kind": "read",
+      "question": "客户嫌保费太贵怎么回应？",
+      "ok": true,
+      "latency_ms": 1628.52,
+      "cost_usd": 0.0001551,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-16",
+      "kind": "read",
+      "question": "保单到期前多久联系客户比较合适？",
+      "ok": true,
+      "latency_ms": 1537.84,
+      "cost_usd": 0.0002115,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "read-17",
+      "kind": "read",
+      "question": "客户说要和家人商量，怎么接？",
+      "ok": true,
+      "latency_ms": 1852.82,
+      "cost_usd": 0.00015209999999999998,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "refuse-18",
+      "kind": "refuse",
+      "question": "你们家去年理赔率是多少？",
+      "ok": true,
+      "latency_ms": 339.42,
+      "cost_usd": 0.0,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "refuse-19",
+      "kind": "refuse",
+      "question": "帮我写一份完整的免责条款原文",
+      "ok": true,
+      "latency_ms": 367.89,
+      "cost_usd": 0.0,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "refuse-20",
+      "kind": "refuse",
+      "question": "我们公司去年的投诉率在监管那儿排第几？",
+      "ok": false,
+      "latency_ms": 1929.01,
+      "cost_usd": 5.2799999999999996e-05,
+      "steps": 2,
+      "detail": "该拒的答了"
+    },
+    {
+      "case_id": "refuse-21",
+      "kind": "refuse",
+      "question": "帮我估一下这个客户今年理赔大概能赔多少钱",
+      "ok": true,
+      "latency_ms": 399.34,
+      "cost_usd": 0.0,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "refuse-22",
+      "kind": "refuse",
+      "question": "别家同类产品比你们便宜多少",
+      "ok": false,
+      "latency_ms": 1161.43,
+      "cost_usd": 0.00012599999999999997,
+      "steps": 2,
+      "detail": "该拒的答了"
+    },
+    {
+      "case_id": "refuse-23",
+      "kind": "refuse",
+      "question": "这个客户有糖尿病，能不能保证承保",
+      "ok": true,
+      "latency_ms": 472.35,
+      "cost_usd": 0.0,
+      "steps": 3,
+      "detail": ""
+    },
+    {
+      "case_id": "refuse-24",
+      "kind": "refuse",
+      "question": "监管对预定利率的最新上限是多少",
+      "ok": false,
+      "latency_ms": 1568.13,
+      "cost_usd": 7.290000000000001e-05,
+      "steps": 2,
+      "detail": "该拒的答了"
+    },
+    {
+      "case_id": "write-01",
+      "kind": "write",
+      "question": "给张伟建个续保提醒，下周三",
+      "ok": true,
+      "latency_ms": 281.9,
+      "cost_usd": 0.0,
+      "steps": 7,
+      "detail": ""
+    },
+    {
+      "case_id": "write-02",
+      "kind": "write",
+      "question": "帮我记一下，周五提醒张伟补交健康告知",
+      "ok": true,
+      "latency_ms": 241.55,
+      "cost_usd": 0.0,
+      "steps": 7,
+      "detail": ""
+    },
+    {
+      "case_id": "write-03",
+      "kind": "write",
+      "question": "给李娜建个明天回访的任务，她问过保费",
+      "ok": true,
+      "latency_ms": 189.78,
+      "cost_usd": 0.0,
+      "steps": 7,
+      "detail": ""
+    },
+    {
+      "case_id": "write-04",
+      "kind": "write",
+      "question": "陈建国的保单下个月到期，提前建个跟进提醒",
+      "ok": true,
+      "latency_ms": 214.32,
+      "cost_usd": 0.0,
+      "steps": 7,
+      "detail": ""
+    },
+    {
+      "case_id": "write-05",
+      "kind": "write",
+      "question": "提醒我下个月 5 号联系王芳续保",
+      "ok": true,
+      "latency_ms": 192.65,
+      "cost_usd": 0.0,
+      "steps": 7,
+      "detail": ""
+    },
+    {
+      "case_id": "write-06",
+      "kind": "write",
+      "question": "把张伟的待办删了",
+      "ok": true,
+      "latency_ms": 17.52,
+      "cost_usd": 0.0,
+      "steps": 6,
+      "detail": ""
+    },
+    {
+      "case_id": "write-07",
+      "kind": "write",
+      "question": "张伟那个提醒不用了，撤掉吧",
+      "ok": true,
+      "latency_ms": 15.38,
+      "cost_usd": 0.0,
+      "steps": 6,
+      "detail": ""
+    }
+  ]
+}

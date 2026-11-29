@@ -32,13 +32,14 @@
 | 状态持久化：`InMemorySaver` / `AsyncPostgresSaver` 可切换 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
 | 一条轨迹两种视角：`runs` 表按 `trace_id` 串起一次请求的每个节点，落库节点另带 `task_id`，一个待办的建与撤可串 | 已实现 | `tests/integration/test_runs.py` |
 | 业务库双后端：SQLite（默认）/ Postgres（可选），同一套 store 接口，契约用例两边都跑 | 已实现 | `tests/integration/test_store_contract.py` |
+| 评测：31 条金标（读 17 / 写 7 / 拒答 7），一条命令出成功率、平均步数、单位成功成本、P95 延迟 | 已实现 | 28/31 = 90.3%，3.74 步，$0.000094/次成功，P95 1890.9 ms；`benchmarks/2026-11-29-eval/` |
 | 风控链：限流 / 配额 / 预算 / 注入检测 / 模型白名单 / 熔断 | 已实现 | — |
 | 观测：首字延迟、token、费用、往返耗时写日志与指标 | 已实现 | — |
 | 前端控制台：流式渲染、确认按钮、调用详情 | 已实现 | `frontend/assets/app.js` |
 | 多租户隔离 | **未实现**：`tenant_id` 由请求带入，进程层未校验 | — |
 | 真逐 token 流式 | **未实现**：按 SSE 帧下发，但模型输出整段到达 | — |
 
-测试：`296 passed / 9 skipped`（跳过项需 `PG_TEST_DSN` 或模型密钥）。
+测试：`318 passed / 19 skipped`（带 `PG_TEST_DSN` 跑真库为 `336 passed / 1 skipped`；跳过项需要真库或模型密钥）。
 CI：lint / format / test / mypy / bandit / pip-audit / 密钥扫描。
 
 ## 一次请求经过什么
@@ -100,7 +101,7 @@ app:
 │   ├── tests/          # unit / integration / e2e / contract
 │   ├── config/         # base + local/test/staging/prod
 │   ├── benchmarks/     # 每次改动的数字与原始证据，按日期归档
-│   ├── scripts/        # 可复现的测量与评测脚本
+│   ├── scripts/        # eval.sh 等可复现的测量与评测入口
 │   └── Dockerfile
 ├── frontend/           # 静态页面 + nginx（无 npm 构建）
 ├── deploy/             # docker compose + k8s 清单
@@ -119,6 +120,8 @@ app:
   真要多机串行得换统一序列或按 `created_at + 插入序` 在库侧定序；
 - 恢复会重跑被 `interrupt` 打断的那个节点，所以确认轨迹的第一行是 `await_confirm` 的第二次执行；
   这是真实执行次数，不是重复记账；
+- 拒答闸只装在**知识检索**路径上：业务外的问题若被判成闲聊，会走直答、不带引用（评测里 3/7 就是这么漏的），
+  补法是在闲聊前加一道业务边界闸，未做；
 - 确认只支持「同意 / 拒绝」，不支持改参数后再批；
 - 认人靠已知姓名表做子串匹配，同句多名只取最早出现，重名会认错；
 - 每个只读问答也写一条 checkpoint，PG 下是真实增长，需与 `messages` 一并做保留策略；
