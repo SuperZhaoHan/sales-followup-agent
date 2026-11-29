@@ -20,6 +20,8 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 全量历史，供密钥扫描在无法定位基线时退化为全量扫描
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -81,9 +83,18 @@ jobs:
       - name: Dependency audit
         run: pip-audit
       - name: Secret scan
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # 只扫本次推送的区间；基线提交不可达时（历史重写、首推、PR）退化为全量历史。
+        run: |
+          set -euo pipefail
+          VERSION=8.18.4
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C /tmp gitleaks
+          BEFORE="${{ github.event.before }}"
+          if [ -n "$BEFORE" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            /tmp/gitleaks detect --source . --redact --log-opts="${BEFORE}..HEAD"
+          else
+            /tmp/gitleaks detect --source . --redact
+          fi
 
   frontend:
     runs-on: ubuntu-latest
