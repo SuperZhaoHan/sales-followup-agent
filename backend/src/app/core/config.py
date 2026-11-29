@@ -204,6 +204,11 @@ class AgentConfig(BaseModel):
     checkpoint_dsn: str | None = None
     # 会话记忆：最近 N 轮留原文，更早的压成槽位；0 = 关闭（每轮都带全量历史，别这么配）
     max_history_turns: int = Field(default=5, ge=0, le=50)
+    # 单任务刹车：步数按「已落库的节点行数」算，金额按「已花成本」算
+    max_steps: int = Field(default=6, ge=1)
+    max_cost_usd_per_task: float | None = Field(default=None, ge=0.0)
+    # 单次模型调用的预留额：按真机实测均价量级取，用于「第一笔调用前」的预算判断
+    assumed_call_cost_usd: float = Field(default=0.0002, ge=0.0)
 
 
 class RedisConfig(BaseModel):

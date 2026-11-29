@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 import structlog
 
+from app.agent.budget import TaskBudget
 from app.agent.confirm import ConfirmOutcome, confirm_task
 from app.agent.customer_match import extract_customer_name
 from app.agent.graph import GraphDeps, build_graph, new_trace_id, thread_config
@@ -77,6 +78,8 @@ class AskOutcome:
     usage_input: int = 0
     usage_output: int = 0
     usage_cost: float = 0.0
+    # 这条轨迹已经落库的累计花费：单任务预算的「已花金额」对外如实返回
+    spent_usd: float = 0.0
 
 
 @dataclass(slots=True)
@@ -172,7 +175,17 @@ class AgentRuntime:
             usage_input=int(values.get("usage_input", 0)),
             usage_output=int(values.get("usage_output", 0)),
             usage_cost=float(values.get("usage_cost", 0.0)),
+            spent_usd=await self._spent(trace_id),
         )
+
+    async def _spent(self, trace_id: str) -> float:
+        """这条轨迹已落库的累计花费。读不到就返回 0，不让统计拖垮回答。"""
+
+        try:
+            rows = await asyncio.to_thread(self.store.runs_for, trace_id)
+        except Exception:  # noqa: BLE001 - 记账是旁路，失败不该影响这一轮
+            return 0.0
+        return sum(float(run.cost_usd) for run in rows)
 
     async def _load_memory(self, thread_id: str) -> tuple[tuple[LLMMessage, ...], str]:
         """读历史 → 该压就压 → 返回「最近 N 轮原文 + 记忆块」。
@@ -234,6 +247,9 @@ async def build_agent_runtime(
     min_score: float = 0.0,
     intents: dict[str, tuple[str, ...]] | None = None,
     max_history_turns: int = 5,
+    max_steps: int = 6,
+    max_cost_usd_per_task: float | None = None,
+    assumed_call_cost_usd: float = 0.0002,
 ) -> AgentRuntime:
     """装配运行时。``checkpoint_dsn`` 为空时退回内存 saver，并在日志里明说。"""
 
@@ -344,6 +360,12 @@ async def build_agent_runtime(
         if task is None:
             logger.info("agent_delete_skipped", task_id=task_id, reason="已删除或不存在")
 
+    async def budget_usage(trace_id: str) -> tuple[int, float]:
+        """「本轨迹已走几步、已花多少」——预算刹车只认这两个已发生的事实。"""
+
+        rows = await asyncio.to_thread(store.runs_for, trace_id)
+        return len(rows), sum(float(run.cost_usd) for run in rows)
+
     deps = GraphDeps(
         lookup_customer=lookup_customer,
         retrieve_knowledge=retrieve_knowledge,
@@ -352,6 +374,12 @@ async def build_agent_runtime(
         delete_task=delete_task,
         answer_question=answer_question,
         intents=intents,
+        budget_usage=budget_usage,
+        task_budget=TaskBudget(
+            max_steps=max_steps,
+            max_cost_usd=max_cost_usd_per_task,
+            assumed_call_cost_usd=assumed_call_cost_usd,
+        ),
     )
     names = await asyncio.to_thread(store.list_contact_names)
     memory = SessionMemory(

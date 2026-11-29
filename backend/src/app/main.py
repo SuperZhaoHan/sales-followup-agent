@@ -68,6 +68,9 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
             min_score=min_score_from(domain, settings.retrieval.min_score),
             intents=dict(domain.intents),
             max_history_turns=settings.agent.max_history_turns,
+            max_steps=settings.agent.max_steps,
+            max_cost_usd_per_task=settings.agent.max_cost_usd_per_task,
+            assumed_call_cost_usd=settings.agent.assumed_call_cost_usd,
         )
 
         application.state.domain = domain

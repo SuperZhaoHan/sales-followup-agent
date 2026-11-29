@@ -32,6 +32,7 @@ from langgraph.errors import GraphInterrupt
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from app.agent.budget import TaskBudget, budget_message, stop_reason
 from app.agent.intent import classify_intent
 from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.state import Intent, TaskStage
@@ -92,6 +93,9 @@ class GraphDeps:
     # 读路径的「回答」也是依赖：图不认识模型，只认识这个 callable
     answer_question: Callable[..., Awaitable[KnowledgeAnswer]] | None = None
     intents: Mapping[str, tuple[str, ...]] | None = None
+    # 单任务刹车：读「本轨迹已落几行、已花多少」，决定要不要开这一次模型调用
+    budget_usage: Callable[[str], Awaitable[tuple[int, float]]] | None = None
+    task_budget: TaskBudget | None = None
 
 
 NODE_NAMES: tuple[str, ...] = (
@@ -266,14 +270,41 @@ def build_graph(
         """
         if deps.answer_question is None:
             raise InternalError("读路径未装配（缺少 answer_question 依赖）")
-        subject = (config.get("configurable") or {}).get("subject")
+        configurable = config.get("configurable") or {}
+        trace_id = str(configurable.get("trace_id") or "")
+        if deps.task_budget is not None and deps.budget_usage is not None and trace_id:
+            # 刹车放在调模型之前：超了就一分钱不再花，回复里如实带已花金额
+            steps, spent = await deps.budget_usage(trace_id)
+            # 把「下一步最多可能花多少」算进判断：没这笔预留，第一笔调用永远拦不住
+            reason = stop_reason(deps.task_budget, steps=steps, spent_usd=spent)
+            if reason:
+                return {
+                    "answer": budget_message(
+                        reason,
+                        steps=steps,
+                        spent_usd=spent,
+                        limit_usd=deps.task_budget.max_cost_usd,
+                    ),
+                    "retrieval_ran": False,
+                    "retrieved": [],
+                    "traceable": None,
+                    "refused": False,
+                    "llm_called": False,
+                    "model": "",
+                    "provider": "internal",
+                    "stop_reason": reason,
+                    "usage_input": 0,
+                    "usage_output": 0,
+                    "usage_cost": 0.0,
+                    "trace": ["answer"],
+                }
+        subject = configurable.get("subject")
         if not isinstance(subject, RiskSubject):
             # 没有身份也要能答，但不能冒用别人：换成匿名主体
             subject = RiskSubject(subject_id="anonymous")
         # 闲聊不检索：问了也召不回东西，白花一次检索
         use_knowledge = state["intent"] != Intent.CHITCHAT.value
         # 会话记忆走 configurable：state 会被 checkpoint 存档，历史每轮都变，存进去只会变胖
-        configurable = config.get("configurable") or {}
         history = configurable.get("history") or ()
         memory = str(configurable.get("memory") or "")
         customer = str(state.get("customer") or "")

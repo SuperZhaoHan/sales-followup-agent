@@ -131,6 +131,7 @@ def _answer_envelope(outcome: AskOutcome, settings: AppConfig, latency_ms: float
             status="answered",
             thread_id=outcome.thread_id,
             trace_id=outcome.trace_id,
+            spent_usd=outcome.spent_usd,
         )
     )
 

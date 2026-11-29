@@ -1,0 +1,399 @@
+{
+  "normal": {
+    "results": [
+      {
+        "question": "重疾险的等待期一般多久？",
+        "status": 200,
+        "latency_ms": 1488.72,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "重疾险等待期通常为 90–180 天 [K1]。等待期内确诊合同约定的重疾，多数产品只退还已交保费，不承担赔付责任 [K1]。续保时新增的等待期一般按条款另算 [K1]。",
+            "model": "deepseek-flash",
+            "provider": "openai_compat",
+            "usage": {
+              "input_tokens": 332,
+              "output_tokens": 57,
+              "total_tokens": 389,
+              "cost_usd": 0.000168
+            },
+            "stop_reason": "stop",
+            "latency_ms": 1479.58,
+            "prompt_template": null,
+            "retrieved": [
+              {
+                "label": "K1",
+                "chunk_id": "kb-001",
+                "title": "重疾险等待期",
+                "score": 0.8202
+              },
+              {
+                "label": "K2",
+                "chunk_id": "kb-018",
+                "title": "理赔时效",
+                "score": 0.6951
+              },
+              {
+                "label": "K3",
+                "chunk_id": "kb-007",
+                "title": "复效",
+                "score": 0.6782
+              }
+            ],
+            "traceable": 1.0,
+            "refused": false,
+            "llm_called": true,
+            "status": "answered",
+            "thread_id": "bench-budget-normal-0",
+            "trace_id": "tr-c708ee138c2e",
+            "spent_usd": 0.000168,
+            "confirm_question": null
+          }
+        }
+      },
+      {
+        "question": "百万医疗的免赔额是多少？",
+        "status": 200,
+        "latency_ms": 1014.38,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "百万医疗险一般设 1 万元年免赔额 [K1]。社保报销后，自付部分超过免赔额才启动赔付 [K1]。赔付比例常见 100%，但有社保却未用社保结算时降为 60% [K1]。",
+            "model": "deepseek-flash",
+            "provider": "openai_compat",
+            "usage": {
+              "input_tokens": 246,
+              "output_tokens": 58,
+              "total_tokens": 304,
+              "cost_usd": 0.0001434
+            },
+            "stop_reason": "stop",
+            "latency_ms": 1007.93,
+            "prompt_template": null,
+            "retrieved": [
+              {
+                "label": "K1",
+                "chunk_id": "kb-003",
+                "title": "百万医疗免赔额",
+                "score": 0.7827
+              }
+            ],
+            "traceable": 1.0,
+            "refused": false,
+            "llm_called": true,
+            "status": "answered",
+            "thread_id": "bench-budget-normal-1",
+            "trace_id": "tr-e50748c91be0",
+            "spent_usd": 0.0001434,
+            "confirm_question": null
+          }
+        }
+      },
+      {
+        "question": "轻症一般赔保额的多少？",
+        "status": 200,
+        "latency_ms": 1359.0,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "轻症赔付比例一般为保额的 20%–30% [K1]。赔付后不影响重疾保额，但部分产品轻症赔付会占用总赔付次数 [K1]。",
+            "model": "deepseek-flash",
+            "provider": "openai_compat",
+            "usage": {
+              "input_tokens": 406,
+              "output_tokens": 40,
+              "total_tokens": 446,
+              "cost_usd": 0.0001698
+            },
+            "stop_reason": "stop",
+            "latency_ms": 1353.81,
+            "prompt_template": null,
+            "retrieved": [
+              {
+                "label": "K1",
+                "chunk_id": "kb-008",
+                "title": "轻症与中症赔付比例",
+                "score": 0.7772
+              },
+              {
+                "label": "K2",
+                "chunk_id": "kb-003",
+                "title": "百万医疗免赔额",
+                "score": 0.6725
+              },
+              {
+                "label": "K3",
+                "chunk_id": "kb-013",
+                "title": "意外险保障范围",
+                "score": 0.662
+              }
+            ],
+            "traceable": 1.0,
+            "refused": false,
+            "llm_called": true,
+            "status": "answered",
+            "thread_id": "bench-budget-normal-2",
+            "trace_id": "tr-127d15b93e3f",
+            "spent_usd": 0.0001698,
+            "confirm_question": null
+          }
+        }
+      }
+    ]
+  },
+  "cost_limited": {
+    "results": [
+      {
+        "question": "重疾险的等待期一般多久？",
+        "status": 200,
+        "latency_ms": 324.61,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "这次任务的花费已达到单任务上限（已花 $0.000000，上限 $0.000100），我先停下，不再调模型。",
+            "model": "deepseek-flash",
+            "provider": "internal",
+            "usage": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "cost_usd": 0.0
+            },
+            "stop_reason": "budget_exceeded",
+            "latency_ms": 318.06,
+            "prompt_template": null,
+            "retrieved": null,
+            "traceable": null,
+            "refused": false,
+            "llm_called": false,
+            "status": "answered",
+            "thread_id": "bench-budget-cost-0",
+            "trace_id": "tr-a5d0f6789cf1",
+            "spent_usd": 0.0,
+            "confirm_question": null
+          }
+        }
+      },
+      {
+        "question": "百万医疗的免赔额是多少？",
+        "status": 200,
+        "latency_ms": 179.89,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "这次任务的花费已达到单任务上限（已花 $0.000000，上限 $0.000100），我先停下，不再调模型。",
+            "model": "deepseek-flash",
+            "provider": "internal",
+            "usage": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "cost_usd": 0.0
+            },
+            "stop_reason": "budget_exceeded",
+            "latency_ms": 175.51,
+            "prompt_template": null,
+            "retrieved": null,
+            "traceable": null,
+            "refused": false,
+            "llm_called": false,
+            "status": "answered",
+            "thread_id": "bench-budget-cost-1",
+            "trace_id": "tr-206169f33359",
+            "spent_usd": 0.0,
+            "confirm_question": null
+          }
+        }
+      },
+      {
+        "question": "轻症一般赔保额的多少？",
+        "status": 200,
+        "latency_ms": 232.1,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "这次任务的花费已达到单任务上限（已花 $0.000000，上限 $0.000100），我先停下，不再调模型。",
+            "model": "deepseek-flash",
+            "provider": "internal",
+            "usage": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "cost_usd": 0.0
+            },
+            "stop_reason": "budget_exceeded",
+            "latency_ms": 227.06,
+            "prompt_template": null,
+            "retrieved": null,
+            "traceable": null,
+            "refused": false,
+            "llm_called": false,
+            "status": "answered",
+            "thread_id": "bench-budget-cost-2",
+            "trace_id": "tr-95ff7ad8519e",
+            "spent_usd": 0.0,
+            "confirm_question": null
+          }
+        }
+      }
+    ]
+  },
+  "step_limited": {
+    "results": [
+      {
+        "question": "重疾险的等待期一般多久？",
+        "status": 200,
+        "latency_ms": 591.57,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "这次任务已走 2 步，达到步数上限，我先停下；目前花费 $0.000000。",
+            "model": "deepseek-flash",
+            "provider": "internal",
+            "usage": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "cost_usd": 0.0
+            },
+            "stop_reason": "max_steps_exceeded",
+            "latency_ms": 584.22,
+            "prompt_template": null,
+            "retrieved": null,
+            "traceable": null,
+            "refused": false,
+            "llm_called": false,
+            "status": "answered",
+            "thread_id": "bench-budget-steps-0",
+            "trace_id": "tr-61493627ff25",
+            "spent_usd": 0.0,
+            "confirm_question": null
+          }
+        }
+      },
+      {
+        "question": "百万医疗的免赔额是多少？",
+        "status": 200,
+        "latency_ms": 187.56,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "这次任务已走 2 步，达到步数上限，我先停下；目前花费 $0.000000。",
+            "model": "deepseek-flash",
+            "provider": "internal",
+            "usage": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "cost_usd": 0.0
+            },
+            "stop_reason": "max_steps_exceeded",
+            "latency_ms": 181.35,
+            "prompt_template": null,
+            "retrieved": null,
+            "traceable": null,
+            "refused": false,
+            "llm_called": false,
+            "status": "answered",
+            "thread_id": "bench-budget-steps-1",
+            "trace_id": "tr-5eeeab0f8833",
+            "spent_usd": 0.0,
+            "confirm_question": null
+          }
+        }
+      },
+      {
+        "question": "轻症一般赔保额的多少？",
+        "status": 200,
+        "latency_ms": 189.78,
+        "body": {
+          "ok": true,
+          "data": {
+            "text": "这次任务已走 2 步，达到步数上限，我先停下；目前花费 $0.000000。",
+            "model": "deepseek-flash",
+            "provider": "internal",
+            "usage": {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "total_tokens": 0,
+              "cost_usd": 0.0
+            },
+            "stop_reason": "max_steps_exceeded",
+            "latency_ms": 183.28,
+            "prompt_template": null,
+            "retrieved": null,
+            "traceable": null,
+            "refused": false,
+            "llm_called": false,
+            "status": "answered",
+            "thread_id": "bench-budget-steps-2",
+            "trace_id": "tr-ba8a26077546",
+            "spent_usd": 0.0,
+            "confirm_question": null
+          }
+        }
+      }
+    ]
+  },
+  "global_limited": {
+    "results": [
+      {
+        "question": "重疾险的等待期一般多久？",
+        "status": 429,
+        "latency_ms": 518.51,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "RISK_4006",
+            "message": "额度已用完",
+            "details": {
+              "reasons": [
+                "budget_exceeded"
+              ]
+            },
+            "retryable": false,
+            "request_id": "1a9fed9cb8e04b0fbeb70faa5143436a"
+          }
+        }
+      },
+      {
+        "question": "百万医疗的免赔额是多少？",
+        "status": 429,
+        "latency_ms": 487.38,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "RISK_4006",
+            "message": "额度已用完",
+            "details": {
+              "reasons": [
+                "budget_exceeded"
+              ]
+            },
+            "retryable": false,
+            "request_id": "656e01fd5c5848acbb8bb873b78c9f69"
+          }
+        }
+      },
+      {
+        "question": "轻症一般赔保额的多少？",
+        "status": 429,
+        "latency_ms": 372.28,
+        "body": {
+          "ok": false,
+          "error": {
+            "code": "RISK_4006",
+            "message": "额度已用完",
+            "details": {
+              "reasons": [
+                "budget_exceeded"
+              ]
+            },
+            "retryable": false,
+            "request_id": "6823c4bef138450a94476a93bcfc78ff"
+          }
+        }
+      }
+    ]
+  }
+}

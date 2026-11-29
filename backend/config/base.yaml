@@ -92,6 +92,11 @@ agent:
   checkpoint_dsn: null
   # 会话记忆：最近 5 轮留原文，更早的压成槽位；0 = 关闭压缩
   max_history_turns: 5
+  # 单任务刹车：步数按已落库的轨迹行数算；金额按已花成本算，null = 只限步数
+  max_steps: 6
+  max_cost_usd_per_task: null
+  # 单次调用预留额（美元）：不设金额上限时不起作用
+  assumed_call_cost_usd: 0.0002
 
 risk:
   enabled: true

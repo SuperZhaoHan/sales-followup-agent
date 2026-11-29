@@ -77,6 +77,8 @@ class ChatResponse(BaseModel):
     thread_id: str | None = None
     # 这次请求的轨迹号：拿它去 runs 表能查出内部走了哪几个节点
     trace_id: str | None = None
+    # 这条轨迹已落库的累计花费；超单任务预算时 stop_reason=budget_exceeded，这里照样有值
+    spent_usd: float = 0.0
     # 待确认时前端照这句弹框，不要自己拼文案（文案口径在图的 interrupt 里）
     confirm_question: str | None = None
 
