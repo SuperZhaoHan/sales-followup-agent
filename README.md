@@ -1,6 +1,6 @@
-# 私域销售跟进 Agent
+# 销售跟进 Agent
 
-给一线销售用的企微私域助手。业务域固定为**保险续保**（`domains/insurance`），
+给一线销售用的客户跟进助手，接入渠道以企业微信为例。业务域固定为**保险续保**（`domains/insurance`），
 外壳可换行业：换一份 domain pack 就换一套话术、规则与知识库。
 
 技术栈：Python 3.12+ / FastAPI / Pydantic v2 / LangGraph / SQLite + pgvector / SSE / nginx / Docker Compose / k8s / GitHub Actions。

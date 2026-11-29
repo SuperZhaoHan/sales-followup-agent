@@ -1,5 +1,5 @@
 /**
- * 私域销售跟进 Agent —— 前端（零构建，纯 ES Module）。
+ * 销售跟进 Agent —— 前端（零构建，纯 ES Module）。
  *
  * 设计取舍：
  * 1. 不走 npm 打包，静态文件直接由 nginx 托管，部署只需要一个 nginx 镜像；

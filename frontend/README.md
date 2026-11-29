@@ -1,6 +1,6 @@
 # 前端（frontend）
 
-私域销售跟进 Agent 的 Web 控制台。纯静态页面 + nginx，**没有 npm 构建步骤**。
+销售跟进 Agent 的 Web 控制台。纯静态页面 + nginx，**没有 npm 构建步骤**。
 
 ## 目录
 

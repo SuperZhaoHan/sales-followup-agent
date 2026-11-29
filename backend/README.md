@@ -1,4 +1,4 @@
-# 私域销售跟进 Agent（sales-followup-agent）
+# 销售跟进 Agent（sales-followup-agent）
 
 > 环境要求：Python 3.15（Makefile 使用 `python3.15`；可自行调整）。项目声明的最低版本见 `pyproject.toml`。
 
@@ -182,7 +182,7 @@ export LLM_ANTHROPIC_API_KEY=sk-ant-...
 | 【约束】 | 它不能做什么 | 编造客户信息、乱承诺折扣、越权执行写操作，都在这段挡住 |
 | 【输出格式】 | 结果长什么样 | 下游要能解析，销售要能直接复制粘贴 |
 
-当前内置一版：`sales_followup/v1`（企微私域销售跟进：判断阶段 → 建议动作 → 可发送话术）。
+当前内置一版：`sales_followup/v1`（企微客户跟进：判断阶段 → 建议动作 → 可发送话术）。
 
 代码里直接用：
 
