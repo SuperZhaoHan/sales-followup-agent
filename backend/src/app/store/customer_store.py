@@ -601,12 +601,19 @@ class CustomerStore:
         meta: dict[str, object] | None = None,
         tenant_id: str | None = None,
     ) -> str:
-        """追加一条对话。**只追加，不更新、不删除**：原文是审计证据。
+        """追加一条对话。**只追加，不更新、不删除**。
+
+        内容在入口就脱敏（手机号 / 证件号 / 卡号），`meta` 里标 ``pii_masked``，
+        审计能还原「这一轮出现过敏感信息」，但回查不到明文——明文要回查得走单独加密列。
 
         ``seq`` 在锁内算，保证同一会话的序号连续。Postgres 下锁只在本进程内有效，
         多进程仍可能算出同一个 ``seq``，所以撞唯一索引就重试——这条重试不是兜底，
         它是多副本部署下 ``seq`` 保持连续的唯一办法。
         """
+        masked_content = mask_pii(content)
+        stored_meta = dict(meta or {})
+        if masked_content != content:
+            stored_meta["pii_masked"] = True
         for attempt in range(SEQ_RETRIES):
             try:
                 with self._lock:
@@ -630,8 +637,8 @@ class CustomerStore:
                             thread_id,
                             seq,
                             role,
-                            content,
-                            json.dumps(meta or {}, ensure_ascii=False),
+                            masked_content,
+                            json.dumps(stored_meta, ensure_ascii=False),
                             tenant_id,
                             datetime.now(UTC).isoformat(timespec="seconds"),
                         ),

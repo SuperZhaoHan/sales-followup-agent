@@ -37,6 +37,7 @@ from app.llm.gateway import LLMGateway
 from app.llm.prompts import PromptTemplate, get_template
 from app.retrieval.retriever import Retriever
 from app.risk.models import RiskSubject
+from app.security.masking import StreamMasker, mask_pii
 from app.store.sqlite_store import CustomerStore
 
 logger = structlog.get_logger(__name__)
@@ -99,7 +100,7 @@ def _answer_envelope(outcome: AskOutcome, settings: AppConfig, latency_ms: float
     """把「循环跑完」的结果翻译成对外结构。拒答与正常回答共用一条返回形状。"""
     return ChatEnvelope(
         data=ChatResponse(
-            text=outcome.text,
+            text=mask_pii(outcome.text),
             # 没调模型时没有 provider 可报，用 internal 表示「这个回答是本地决定的」
             model=outcome.model or settings.llm.model,
             provider=outcome.provider,
@@ -139,7 +140,8 @@ def _write_envelope(outcome: StartOutcome, settings: AppConfig, latency_ms: floa
 
     为什么 text 里不写"已为你创建"：这时库还没写，说"已经做了"就是假成功。
     """
-    text = outcome.question or "这条指令我先记下了，但没有触发需要确认的动作。"
+    text = mask_pii(outcome.question or "这条指令我先记下了，但没有触发需要确认的动作。")
+    question = mask_pii(outcome.question) if outcome.question else None
     return ChatEnvelope(
         data=ChatResponse(
             text=text,
@@ -152,7 +154,7 @@ def _write_envelope(outcome: StartOutcome, settings: AppConfig, latency_ms: floa
             status=outcome.status,
             thread_id=outcome.thread_id,
             trace_id=outcome.trace_id,
-            confirm_question=outcome.question if outcome.status == "awaiting_confirm" else None,
+            confirm_question=question if outcome.status == "awaiting_confirm" else None,
         )
     )
 
@@ -299,7 +301,7 @@ async def chat_stream(
                         {
                             "awaiting_confirm": {
                                 "thread_id": outcome.thread_id,
-                                "question": outcome.question,
+                                "question": mask_pii(outcome.question or ""),
                                 "status": outcome.status,
                             }
                         },
@@ -348,8 +350,10 @@ async def chat_stream(
 
     async def event_stream() -> AsyncIterator[str]:
         started = time.perf_counter()
+        stream_masker = StreamMasker()
         if asked is not None:
-            yield ("data: " + json.dumps({"delta": asked.text}, ensure_ascii=False) + "\n\n")
+            masked_text = stream_masker.feed(asked.text) + stream_masker.flush()
+            yield ("data: " + json.dumps({"delta": masked_text}, ensure_ascii=False) + "\n\n")
             yield (
                 "data: "
                 + json.dumps(
@@ -373,10 +377,15 @@ async def chat_stream(
         try:
             async for chunk in gateway.stream(llm_request, subject):
                 if chunk.delta:
-                    yield (
-                        "data: " + json.dumps({"delta": chunk.delta}, ensure_ascii=False) + "\n\n"
-                    )
+                    visible = stream_masker.feed(chunk.delta)
+                    if visible:
+                        yield (
+                            "data: " + json.dumps({"delta": visible}, ensure_ascii=False) + "\n\n"
+                        )
                 if chunk.done and chunk.usage is not None:
+                    tail = stream_masker.flush()
+                    if tail:
+                        yield "data: " + json.dumps({"delta": tail}, ensure_ascii=False) + "\n\n"
                     yield (
                         "data: "
                         + json.dumps(

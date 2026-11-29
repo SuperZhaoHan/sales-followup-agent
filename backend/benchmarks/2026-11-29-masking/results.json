@@ -1,0 +1,17 @@
+{
+  "thread_id": "bench-mask-093239",
+  "scanned_chars": {
+    "响应体": 484,
+    "确认响应": 53,
+    "messages": 67,
+    "轨迹": 440
+  },
+  "phone_hits": {
+    "响应体": 0,
+    "确认响应": 0,
+    "messages": 0,
+    "轨迹": 0
+  },
+  "mask_ms_per_call": 0.005015437498514075,
+  "stored_user_text": "给张伟建个提醒，下周三续保，他手机号 [PHONE]，先记着"
+}

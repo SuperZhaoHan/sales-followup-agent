@@ -8,6 +8,7 @@ from typing import Any, cast
 import structlog
 
 from app.core.config import AppConfig
+from app.security.masking import mask_pii_event
 from app.security.redaction import redact_sensitive
 
 
@@ -27,6 +28,7 @@ def configure_logging(settings: AppConfig) -> None:
         structlog.stdlib.add_logger_name,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
         redact_processor,
+        mask_pii_event,
     ]
 
     renderer: Any
