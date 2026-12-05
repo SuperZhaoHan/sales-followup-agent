@@ -17,10 +17,10 @@ import time
 from collections.abc import Mapping
 
 from langgraph.checkpoint.memory import InMemorySaver
+from pg_scratch import open_scratch
 
 from app.agent.graph import GraphDeps, build_graph
 from app.agent.runtime import AgentRuntime
-from app.store.sqlite_store import CustomerStore
 
 TASK = "给张伟建个提醒，下周三续保"
 CUSTOMER = "张伟"
@@ -60,7 +60,7 @@ async def main() -> None:
     graph = build_graph(deps.graph_deps(), checkpointer=InMemorySaver())
     runtime = AgentRuntime(
         graph=graph,
-        store=CustomerStore(":memory:").open(),
+        store=open_scratch("chat_write"),
         ttl_seconds=300,
         saver_kind="memory",
     )

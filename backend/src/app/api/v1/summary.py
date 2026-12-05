@@ -20,7 +20,7 @@ from app.core.config import AppConfig
 from app.domains.registry import DomainPack
 from app.llm.gateway import LLMGateway
 from app.risk.models import RiskSubject
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/summary", tags=["summary"])

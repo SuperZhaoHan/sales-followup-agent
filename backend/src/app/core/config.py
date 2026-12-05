@@ -34,17 +34,14 @@ class AppMeta(BaseModel):
     version: str = "0.1.0"
     # 行业包：换行业只换这个值 + 换一个目录，不动代码
     domain: str = "insurance"
-    # 客户档案库文件（SQLite）。相对路径按启动目录解析；测试里用 ":memory:"
-    store_path: str = "data/app.db"
-    # 业务库后端：sqlite（默认，零外部依赖）或 postgres（多副本/权限/备份才需要）
-    store_driver: Literal["sqlite", "postgres"] = "sqlite"
-    # store_driver=postgres 时必填；sqlite 下忽略
+    # 业务库连接串：只有 Postgres 一种后端，缺了就不启动。
+    # 测试里由 conftest 指到一个临时 schema，不碰 public。
     store_dsn: str | None = None
 
     @model_validator(mode="after")
     def _check_store(self) -> AppMeta:
-        if self.store_driver == "postgres" and not self.store_dsn:
-            raise ValueError("app.store_driver=postgres 时必须配置 app.store_dsn")
+        if not self.store_dsn:
+            raise ValueError("必须配置 app.store_dsn（业务库只有 Postgres 一种后端）")
         return self
 
 

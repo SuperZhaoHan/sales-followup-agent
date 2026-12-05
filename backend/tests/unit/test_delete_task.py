@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 from datetime import datetime
 
 import pytest
@@ -20,18 +19,11 @@ from app.agent.graph import GraphDeps, build_graph, thread_config
 from app.agent.intent import classify_intent
 from app.agent.state import Intent
 from app.core.errors import BusinessRuleError, ValidationError
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 from app.tools.delete_task import DeleteTaskArgs, build_delete_task_tool
 
 TTL = 300
 DELETE_TEXT = "把张伟那条待办删了"
-
-
-@pytest.fixture
-def store() -> Iterator[CustomerStore]:
-    s = CustomerStore(":memory:").open()
-    yield s
-    s.close()
 
 
 def seed_task(store: CustomerStore, key: str = "seed-delete-1") -> str:

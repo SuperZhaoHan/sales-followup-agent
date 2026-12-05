@@ -11,8 +11,9 @@ from app.domains.registry import DomainPack
 from app.llm.gateway import LLMGateway
 from app.retrieval.retriever import Retriever
 from app.risk.engine import RiskEngine
+from app.risk.input_gate import InputGate
 from app.security.secrets.resolver import SecretResolver
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 
 def get_settings(request: Request) -> AppConfig:
@@ -31,6 +32,13 @@ def get_risk_engine(request: Request) -> RiskEngine:
     if engine is None:
         raise ConfigurationError("risk engine is not initialized")
     return cast(RiskEngine, engine)
+
+
+def get_input_gate(request: Request) -> InputGate:
+    gate = getattr(request.app.state, "input_gate", None)
+    if gate is None:
+        raise ConfigurationError("input gate is not initialized")
+    return cast(InputGate, gate)
 
 
 def get_secret_resolver(request: Request) -> SecretResolver:

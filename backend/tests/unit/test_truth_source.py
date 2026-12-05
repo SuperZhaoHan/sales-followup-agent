@@ -14,17 +14,18 @@ from pathlib import Path
 import pytest
 
 from app.agent.brief import MAX_ASSETS_IN_PROMPT, build_brief, split_assets
-from app.store.sqlite_store import Asset, CustomerStore
-from app.tools.bootstrap import open_store
+from app.store.customer_store import Asset, CustomerStore
 from app.tools.registry import reset_registry
 
 SEED_DIR = Path(__file__).resolve().parents[2] / "src/app/domains/insurance/seed"
 
 
 @pytest.fixture
-def store() -> CustomerStore:
+def store(seeded_store: CustomerStore) -> CustomerStore:
+    """种子库由 conftest 提供（每个用例一个临时 schema），这里只清工具注册表。"""
+
     reset_registry()
-    return open_store(":memory:", SEED_DIR)
+    return seeded_store
 
 
 def _asset(index: int, *, status: str = "待续保", expires: str = "") -> Asset:

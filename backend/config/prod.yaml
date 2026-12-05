@@ -1,3 +1,7 @@
+app:
+  # 业务库：只有 Postgres。真实环境用 APP__APP__STORE_DSN 覆盖成托管实例的连接串
+  store_dsn: postgresql://postgres:secret@sales-pg:5432/app
+
 logging:
   level: INFO
   json_format: true

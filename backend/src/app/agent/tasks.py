@@ -15,7 +15,7 @@ import json
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 
 def dedupe_key(thread_id: str, tool: str, args: Mapping[str, Any]) -> str:

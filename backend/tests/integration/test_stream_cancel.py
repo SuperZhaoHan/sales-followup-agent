@@ -45,6 +45,7 @@ def test_stream_abort_marks_stage_and_skips_writes(test_settings: AppConfig) -> 
                 domain=app.state.domain,
                 store=app.state.store,
                 runtime=app.state.agent,
+                input_gate=app.state.input_gate,
             )
             chunks = [chunk async for chunk in response.body_iterator]
             return "".join(str(chunk) for chunk in chunks)

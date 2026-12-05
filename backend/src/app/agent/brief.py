@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.store.sqlite_store import Asset, Contact, CustomerStore
+from app.store.customer_store import Asset, Contact, CustomerStore
 
 NOT_FOUND_TEXT = "未找到客户：{name}。请确认姓名与 CRM 登记一致（不做模糊匹配）。"
 

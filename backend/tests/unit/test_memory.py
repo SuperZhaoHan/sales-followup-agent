@@ -28,17 +28,16 @@ DIALOGUE: tuple[tuple[str, str], ...] = (
 )
 
 
-def _store_with_dialogue() -> CustomerStore:
-    store = CustomerStore(":memory:").open()
+def _store_with_dialogue(store: CustomerStore) -> CustomerStore:
     for role, content in DIALOGUE:
         store.append_message(thread_id="t-mem", role=role, content=content)
     return store
 
 
-def test_only_last_turns_would_lose_the_early_budget_fact() -> None:
+def test_only_last_turns_would_lose_the_early_budget_fact(store: CustomerStore) -> None:
     """反例 1：只截断留最近 5 轮——早期「预算 1.2 万」就没了，压缩必须保住它。"""
 
-    store = _store_with_dialogue()
+    store = _store_with_dialogue(store)
     messages = store.list_messages("t-mem")
     naive_window = "\n".join(message.content for message in messages[-10:])
     assert "1.2 万" not in naive_window, "这个反例的前提是窗口外的确丢了事实"
@@ -48,7 +47,7 @@ def test_only_last_turns_would_lose_the_early_budget_fact() -> None:
     assert slots.customer == "张伟"
 
 
-def test_refusal_decision_survives_later_compression() -> None:
+def test_refusal_decision_survives_later_compression(store: CustomerStore) -> None:
     """反例 2：摘要丢了「已拒绝建待办」→ 下一轮又弹确认框。列表字段只增不减。"""
 
     old = MemorySlots(decisions=("已拒绝给张伟建待办",), covered_seq=4)
@@ -58,10 +57,10 @@ def test_refusal_decision_survives_later_compression() -> None:
     assert merged.render().count("已拒绝") == 1
 
 
-def test_compression_never_deletes_raw_messages() -> None:
+def test_compression_never_deletes_raw_messages(store: CustomerStore) -> None:
     """反例 3：压完把原文删了 → 审计断链。压缩只前移水位线，不碰 messages。"""
 
-    store = _store_with_dialogue()
+    store = _store_with_dialogue(store)
     before = [message.content for message in store.list_messages("t-mem")]
 
     memory = SessionMemory(store=store, max_turns=2)  # 无 summarizer → 规则抽取
@@ -72,10 +71,10 @@ def test_compression_never_deletes_raw_messages() -> None:
     assert after == before, "原文必须一条不少"
 
 
-def test_repeated_trigger_is_cheap_and_idempotent() -> None:
+def test_repeated_trigger_is_cheap_and_idempotent(store: CustomerStore) -> None:
     """反例 4：每轮都压一次 → 越压越贵。攒够阈值才触发，压完水位线前移。"""
 
-    store = _store_with_dialogue()
+    store = _store_with_dialogue(store)
     messages = store.list_messages("t-mem")
     memory = SessionMemory(store=store, max_turns=2)
 
@@ -89,10 +88,10 @@ def test_repeated_trigger_is_cheap_and_idempotent() -> None:
     assert memory.last_stat.triggered is False
 
 
-def test_broken_json_falls_back_to_rules() -> None:
+def test_broken_json_falls_back_to_rules(store: CustomerStore) -> None:
     """模型压不出来不能让业务卡住：退回规则抽取，仍然有事实可用。"""
 
-    store = _store_with_dialogue()
+    store = _store_with_dialogue(store)
 
     async def broken(messages: object, previous: MemorySlots) -> tuple[str, int, int]:
         return "这不是 JSON", 10, 10
@@ -103,16 +102,16 @@ def test_broken_json_falls_back_to_rules() -> None:
     assert slots.covered_seq > 0
 
 
-def test_prompt_window_keeps_recent_turns_only() -> None:
-    store = _store_with_dialogue()
+def test_prompt_window_keeps_recent_turns_only(store: CustomerStore) -> None:
+    store = _store_with_dialogue(store)
     slots = MemorySlots(covered_seq=8)
     window = history_for_prompt(store.list_messages("t-mem"), slots, max_turns=2)
     assert all(message.seq > 8 for message in window)
     assert len(window) == 4
 
 
-def test_threshold_has_hysteresis() -> None:
-    store = _store_with_dialogue()
+def test_threshold_has_hysteresis(store: CustomerStore) -> None:
+    store = _store_with_dialogue(store)
     messages = store.list_messages("t-mem")  # 12 条 = 6 轮
     # 2N 轮才触发：N=2 → 超过 8 条就压；N=3 → 12 条刚好不压
     assert should_compress(messages, MemorySlots(), max_turns=2) is True
@@ -125,7 +124,7 @@ def _run(coro: object) -> MemorySlots:
     return asyncio.run(coro)  # type: ignore[arg-type]
 
 
-def test_same_policy_is_not_duplicated_across_compressions() -> None:
+def test_same_policy_is_not_duplicated_across_compressions(store: CustomerStore) -> None:
     """同一张保单被两版压缩写成「平安福」与「平安福（到期…）」时，只留信息多的那个。"""
 
     old = MemorySlots(policies=("平安福",), covered_seq=4)

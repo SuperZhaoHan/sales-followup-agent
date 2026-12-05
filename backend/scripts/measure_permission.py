@@ -5,9 +5,10 @@ from __future__ import annotations
 import contextlib
 import time
 
+from pg_scratch import open_scratch
+
 from app.core.errors import PermissionDeniedError
 from app.security.roles import ensure_confirm_permission, make_actor
-from app.store.sqlite_store import CustomerStore
 
 ROUNDS = 1000
 
@@ -27,7 +28,7 @@ def main() -> None:
         ensure_confirm_permission(operator)
     pass_us = (time.perf_counter() - started) / ROUNDS * 1e6
 
-    store = CustomerStore(":memory:").open()
+    store = open_scratch("permission")
     started = time.perf_counter()
     store.record_action(
         thread_id="t-26", kind="confirm_task", status="forbidden", detail="actor=u-view role=viewer"

@@ -6,22 +6,19 @@
 from __future__ import annotations
 
 import asyncio
-import tempfile
 import time
-from pathlib import Path
 
 from langgraph.checkpoint.memory import InMemorySaver
+from pg_scratch import scratch_store
 
 from app.agent.graph import GraphDeps, build_graph, resume, thread_config
 from app.agent.tasks import make_committer
-from app.store.sqlite_store import CustomerStore
 
 TASK = "帮张伟建个待办，3 天后提醒我打电话确认续保"
 
 
 async def main() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        store = CustomerStore(Path(tmp) / "app.db").open()
+    with scratch_store("write") as store:
 
         async def lookup_customer(_name: str) -> str:
             return "张伟，保单 2026-12-05 到期"

@@ -7,16 +7,16 @@ import time
 from datetime import datetime
 
 from langgraph.checkpoint.memory import InMemorySaver
+from pg_scratch import open_scratch
 
 from app.agent.confirm import confirm_task
 from app.agent.graph import GraphDeps, build_graph, thread_config
-from app.store.sqlite_store import CustomerStore
 
 TTL = 300
 
 
 async def main() -> None:
-    store = CustomerStore(":memory:").open()
+    store = open_scratch("delete")
     task = store.add_task(customer_name="张伟", title="3 天后回访", dedupe_key="m-del-1")
 
     async def lookup_customer(name: str) -> str:

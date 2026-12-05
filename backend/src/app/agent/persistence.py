@@ -58,6 +58,14 @@ FROM {table} WHERE thread_id = %(thread_id)s
 
 _COUNT = "SELECT count(*) FROM {table}"
 
+_PENDING = """
+SELECT thread_id, customer_name, status, last_node, expires_at, updated_at
+FROM {table}
+WHERE status = %(status)s AND (expires_at IS NULL OR expires_at > now())
+ORDER BY updated_at DESC
+LIMIT %(limit)s
+"""
+
 _DELETE = "DELETE FROM {table} WHERE thread_id = %(thread_id)s"
 
 _COLUMNS = """
@@ -179,6 +187,24 @@ class ThreadIndex:
                 return None
             columns = [desc.name for desc in (cur.description or [])]
         return dict(zip(columns, row, strict=True))
+
+    async def list_pending(
+        self, *, limit: int = 20, status: str = "awaiting_confirm"
+    ) -> list[dict[str, Any]]:
+        """列出还挂着、并且没过期的线程。
+
+        「挂起」这件事在 checkpoint 里才是事实，这里只按索引回答「列表页该显示哪几条」：
+        索引过期了就不显示，但 checkpoint 还在，``confirm`` 依旧能被 TTL 判掉。
+        """
+
+        async with self.conn.cursor() as cur:
+            await cur.execute(
+                _PENDING.format(table=THREAD_TABLE),
+                {"status": status, "limit": int(limit)},
+            )
+            rows = await cur.fetchall()
+            columns = [desc.name for desc in (cur.description or [])]
+        return [dict(zip(columns, row, strict=True)) for row in rows]
 
     async def count(self) -> int:
         async with self.conn.cursor() as cur:

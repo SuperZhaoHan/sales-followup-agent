@@ -1,26 +1,16 @@
 """1.10b 契约：pgvector 后端与内存后端必须给出同一批结果。
 
-这三条只在「有 psycopg + 有可用库」时跑：CI 里没有容器，自动 skip。
-本地跑法：
-    docker run -d --name sales-pg -e POSTGRES_PASSWORD=postgres -p 5482:5432 pgvector/pgvector:pg16
-    PG_TEST_DSN=postgresql://postgres:postgres@localhost:5482/postgres \
-        pytest tests/integration/test_pgvector_store.py
+业务库只留 Postgres 之后，这个库随时都在（conftest 已经保证连得上），所以不再 skip：
+vector 表建在本用例的临时 schema 里，用完随 schema 一起删。
 """
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
-pytest.importorskip("psycopg", reason="pgvector 后端需要 psycopg（pip install 'psycopg[binary]'）")
-
-from app.retrieval.embedder import HashingEmbedder  # noqa: E402
-from app.retrieval.fingerprint import content_sha  # noqa: E402
-from app.retrieval.store import Chunk, MemoryVectorStore, PgVectorStore  # noqa: E402
-
-DSN = os.getenv("PG_TEST_DSN", "")
-pytestmark = pytest.mark.skipif(not DSN, reason="未设置 PG_TEST_DSN，跳过真库用例")
+from app.retrieval.embedder import HashingEmbedder
+from app.retrieval.fingerprint import content_sha
+from app.retrieval.store import Chunk, MemoryVectorStore, PgVectorStore
 
 DIM = 256
 TABLE = "chunks_test_contract"
@@ -36,11 +26,12 @@ def chunks() -> tuple[Chunk, ...]:
     return tuple(rows)
 
 
-@pytest.fixture(scope="module")
-def stores(chunks):
+@pytest.fixture
+def stores(chunks, store_dsn: str):
     embedder = HashingEmbedder(dim=DIM)
     memory = MemoryVectorStore()
-    pg = PgVectorStore(DSN, dim=DIM, table=TABLE)
+    # store_dsn 已经钉在临时 schema 上：Chunk 表不会污染 public
+    pg = PgVectorStore(store_dsn, dim=DIM, table=TABLE)
     # 干净起步：表可能留着上一次的数据
     pg._ensure_schema()
     with pg._conn.cursor() as cursor:
@@ -86,14 +77,14 @@ def test_upsert_is_idempotent(stores, chunks) -> None:
     assert count == 1
 
 
-def test_content_sha_matches_memory_and_prune(chunks) -> None:
+def test_content_sha_matches_memory_and_prune(chunks, store_dsn: str) -> None:
     """指纹必须两边同源：内存和 pgvector 算出不同的 sha，增量同步就会永远「有变更」。"""
     embedder = HashingEmbedder(dim=DIM)
     table = "chunks_test_prune"
     items = [(chunk, embedder.embed(f"{chunk.title}。{chunk.text}")) for chunk in chunks]
     memory = MemoryVectorStore()
     memory.add_many(items)
-    pg = PgVectorStore(DSN, dim=DIM, table=table)
+    pg = PgVectorStore(store_dsn, dim=DIM, table=table)
     try:
         pg.add_many(items)
         assert pg.content_shas() == memory.content_shas()

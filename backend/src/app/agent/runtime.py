@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import structlog
+from psycopg import AsyncConnection
 
 from app.agent.budget import TaskBudget
 from app.agent.confirm import ConfirmOutcome, confirm_task
@@ -25,13 +27,13 @@ from app.agent.memory import (
     history_for_prompt,
     render_memory_block,
 )
-from app.agent.persistence import open_checkpointer
+from app.agent.persistence import ThreadIndex, last_node_from_state, open_checkpointer
 from app.agent.tasks import make_committer
 from app.llm.base import LLMMessage, LLMRequest
 from app.llm.gateway import LLMGateway
 from app.retrieval.retriever import Retriever
 from app.risk.models import RiskSubject
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 logger = structlog.get_logger(__name__)
 
@@ -92,6 +94,8 @@ class AgentRuntime:
     ttl_seconds: int
     saver_kind: str
     memory: SessionMemory | None = None
+    # 挂起线程的索引：重启后「还有哪些确认框没点」靠它回答
+    index: ThreadIndex | None = None
     _closer: Callable[[], Awaitable[None]] | None = field(default=None, repr=False)
 
     async def start(
@@ -118,6 +122,12 @@ class AgentRuntime:
         if snapshot.interrupts:
             value = snapshot.interrupts[0].value
             values = snapshot.values or {}
+            await self._remember(
+                thread_id,
+                customer_name=customer_name or str(values.get("customer_name", "")),
+                status="awaiting_confirm",
+                last_node="await_confirm",
+            )
             return StartOutcome(
                 status="awaiting_confirm",
                 thread_id=thread_id,
@@ -128,6 +138,12 @@ class AgentRuntime:
                 intent=values.get("intent"),
             )
         values = dict(result or {})
+        await self._remember(
+            thread_id,
+            customer_name=customer_name or str(values.get("customer_name", "")),
+            status=str(values.get("stage") or "completed"),
+            last_node=last_node_from_state(values) or "commit_task",
+        )
         return StartOutcome(
             status="completed",
             thread_id=thread_id,
@@ -208,7 +224,7 @@ class AgentRuntime:
         return history, render_memory_block(slots)
 
     async def confirm(self, thread_id: str, approved: bool) -> ConfirmOutcome:
-        return await confirm_task(
+        outcome = await confirm_task(
             self.graph,
             self.store,
             thread_id,
@@ -216,6 +232,83 @@ class AgentRuntime:
             ttl_seconds=self.ttl_seconds,
             trace_id=new_trace_id(),
         )
+        if outcome.http_status == 200:
+            await self._remember(
+                thread_id,
+                customer_name=await self._customer_of(thread_id),
+                status=outcome.status,
+                last_node="commit_task" if outcome.status == "confirmed" else "await_confirm",
+                ttl_seconds=None,
+            )
+        return outcome
+
+    async def pending(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        """「还没点的确认框」列表。数据来自索引表，读一次就返回。"""
+        if self.index is None:
+            return []
+        return await self.index.list_pending(limit=limit)
+
+    async def pending_detail(self, thread_id: str) -> dict[str, Any] | None:
+        """单条挂起线程：确认框要显示的文案来自 checkpoint 里的 interrupt 载荷。
+
+        返回 ``None`` 表示「这条线程现在没在等人」——可能是已经确认、也可能是过期被清。
+        """
+        snapshot = await self.graph.aget_state(thread_config(thread_id))
+        if not snapshot.interrupts:
+            return None
+        value = snapshot.interrupts[0].value or {}
+        values = snapshot.values or {}
+        created_at = getattr(snapshot, "created_at", None)
+        expires_at = None
+        expires_in: float | None = None
+        if created_at is not None:
+            paused_at = datetime.fromisoformat(str(created_at))
+            expires_at = paused_at + timedelta(seconds=self.ttl_seconds)
+            expires_in = (expires_at - datetime.now(UTC)).total_seconds()
+        return {
+            "thread_id": thread_id,
+            "question": str(value.get("question", "")),
+            "advice": str(value.get("advice", "")),
+            "customer_name": str(values.get("customer_name", "")),
+            "stage": values.get("stage"),
+            "intent": values.get("intent"),
+            "last_node": "await_confirm",
+            "expires_at": expires_at,
+            "expires_in_seconds": expires_in,
+        }
+
+    async def _remember(
+        self,
+        thread_id: str,
+        *,
+        customer_name: str,
+        status: str,
+        last_node: str,
+        ttl_seconds: int | None | Literal[False] = False,
+    ) -> None:
+        """写索引。索引是旁路：写失败只记日志，不能让已经跑完的一轮变成 500。"""
+
+        if self.index is None:
+            return
+        try:
+            await self.index.remember(
+                thread_id,
+                status=status,
+                last_node=last_node,
+                customer_name=customer_name,
+                ttl_seconds=self.ttl_seconds if ttl_seconds is False else ttl_seconds,
+            )
+        except Exception:  # noqa: BLE001 - 索引坏了不影响业务结论
+            logger.exception("agent_thread_index_failed", thread_id=thread_id)
+
+    async def _customer_of(self, thread_id: str) -> str:
+        """确认阶段不带客户名，从 checkpoint 的 values 里取回来。"""
+
+        try:
+            snapshot = await self.graph.aget_state(thread_config(thread_id))
+        except Exception:  # noqa: BLE001 - 取不到就留空，索引不该拦住确认
+            return ""
+        return str((snapshot.values or {}).get("customer_name", ""))
 
     async def aclose(self) -> None:
         if self._closer is not None:
@@ -253,25 +346,39 @@ async def build_agent_runtime(
     assumed_call_cost_usd: float = 0.0002,
     context_budget: ContextBudget | None = None,
 ) -> AgentRuntime:
-    """装配运行时。``checkpoint_dsn`` 为空时退回内存 saver，并在日志里明说。"""
+    """装配运行时。
+
+    checkpoint 存哪：``checkpoint_dsn`` 为空就**跟随业务库**（同一个 DSN、另一套表）。
+    单独配一个库没有额外收益，反而多一处要备份的东西；而「默认内存」的代价是
+    重启后所有确认框凭空消失，所以内存 saver 只能由调用方显式点名 ``":memory:"``。
+    """
 
     closer: Callable[[], Awaitable[None]] | None = None
     saver_kind = "memory"
     saver: Any
+    index: ThreadIndex | None = None
 
-    if checkpoint_dsn:
-        pg_saver, pool = await open_checkpointer(checkpoint_dsn, max_size=CHECKPOINT_MAX_ROWS)
+    effective_dsn = checkpoint_dsn if checkpoint_dsn is not None else store.dsn
+    if effective_dsn and effective_dsn != ":memory:":
+        pg_saver, pool = await open_checkpointer(effective_dsn, max_size=CHECKPOINT_MAX_ROWS)
         saver = pg_saver
-        closer = pool.close
         saver_kind = "postgres"
+        # 索引单独一条连接：它只写几行小记录，不该和 checkpoint 抢同一个池
+        index_conn = await AsyncConnection.connect(effective_dsn, autocommit=True)
+        index = ThreadIndex(index_conn)
+        await index.ensure_schema()
+
+        async def _close_all() -> None:
+            await index_conn.close()
+            await pool.close()
+
+        closer = _close_all
     else:
-        # 这不是「简化版」，是「另一种故障边界」，必须在启动日志里说清楚。
+        # 显式选内存：只给测试和本地一次性脚本用，重启即丢。
         from langgraph.checkpoint.memory import InMemorySaver
 
         saver = InMemorySaver()
-        logger.warning(
-            "agent_checkpointer_memory", hint="未配置 agent.checkpoint_dsn，重启会丢线程"
-        )
+        logger.warning("agent_checkpointer_memory", hint="checkpoint_dsn=':memory:'，重启会丢线程")
 
     async def lookup_customer(name: str) -> str:
         contact = await asyncio.to_thread(store.find_contact, name)
@@ -397,5 +504,6 @@ async def build_agent_runtime(
         ttl_seconds=ttl_seconds,
         saver_kind=saver_kind,
         memory=memory,
+        index=index,
         _closer=closer,
     )

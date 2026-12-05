@@ -18,7 +18,7 @@ from typing import Any, Literal, Protocol
 
 from app.agent.graph import resume, thread_config
 from app.core.errors import InternalError
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 ConfirmStatus = Literal["confirmed", "rejected", "expired", "missing"]
 

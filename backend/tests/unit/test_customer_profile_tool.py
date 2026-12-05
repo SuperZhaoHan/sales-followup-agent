@@ -15,8 +15,8 @@ import pytest
 from app.agent.planner import FakeLLMPlanner
 from app.core.errors import ValidationError
 from app.domains import load_domain
-from app.store.sqlite_store import CustomerStore
-from app.tools.bootstrap import build_retriever, open_store, register_domain_tools
+from app.store.customer_store import CustomerStore
+from app.tools.bootstrap import build_retriever, register_domain_tools
 from app.tools.customer_profile import build_customer_profile_tool
 from app.tools.registry import reset_registry
 
@@ -27,9 +27,11 @@ PLAINTEXT_ID = "110101199001011234"
 
 
 @pytest.fixture
-def store() -> CustomerStore:
+def store(seeded_store: CustomerStore) -> CustomerStore:
+    """种子库由 conftest 提供（每个用例一个临时 schema），这里只清工具注册表。"""
+
     reset_registry()
-    return open_store(":memory:", SEED_DIR)
+    return seeded_store
 
 
 @pytest.fixture

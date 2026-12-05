@@ -17,7 +17,7 @@ import asyncio
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 from app.tools.base import Tool
 
 

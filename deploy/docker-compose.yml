@@ -6,6 +6,10 @@
 #   docker compose up --build
 #   前端 http://localhost:3000
 #   后端 http://localhost:8080/health/ready
+#
+# 业务库是 Postgres（pgvector 镜像，向量表与业务表同一个实例）。
+# 后端连的是 compose 网络里的 ``postgres:5432``，不是宿主机的 5482——
+# 容器里的 localhost 是容器自己。
 
 services:
   backend:
@@ -20,7 +24,11 @@ services:
       APP__LLM__PROVIDER: fake
       APP__LLM__MODEL: fake-model
       APP__OBSERVABILITY__OTEL_ENABLED: "false"
+      # 业务库；agent.checkpoint_dsn 留空即跟随这里，重启后确认框还在
+      APP__APP__STORE_DSN: postgresql://postgres:postgres@postgres:5432/postgres
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
@@ -57,6 +65,21 @@ services:
       retries: 3
       start_period: 5s
 
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      # 宿主机 5482 与本地开发用的 sales-pg 容器保持一致
+      - "5482:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   redis:
     image: redis:7-alpine
     ports:
@@ -66,6 +89,9 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+
+volumes:
+  pgdata:
 
 # Staging/prod example:
 #

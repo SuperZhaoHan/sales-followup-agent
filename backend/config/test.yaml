@@ -23,7 +23,9 @@ observability:
   otel_enabled: false
 
 app:
-  store_path: ":memory:"
+  # 占位：真实值由 tests/conftest.py 按「每个用例一个 schema」注入。
+  # 写成占位而不是 null，是为了让「没连上库」与「没配库」两种错误区分得开。
+  store_dsn: postgresql://postgres:postgres@localhost:5482/postgres
 
 agent:
   # 测试里把阈值压低：几轮就能触发压缩，不用真的聊 11 轮

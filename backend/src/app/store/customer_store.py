@@ -1,16 +1,18 @@
-"""客户档案与对话流水的存储层：一套接口，两种后端。
+"""客户档案、对话流水、轨迹与审计的存储层：**只面向 Postgres**。
 
-SQLite 是默认：单文件、零外部依赖，本地与 CI 不需要额外容器就能跑通全链路。
-Postgres 是可选项：需要多副本、行级权限、备份与时间点恢复时才有意义。
+早期版本带过 SQLite 分支（单文件、零外部依赖），现在已经删掉，理由写在 ADR 里：
+一个部署只有一处业务库，两套方言会让「本地跑通、线上不对」成为常态，
+而 SQLite 的单写锁也撑不住多副本。代价是本地与 CI 都必须先有一个 Postgres。
 
-两种后端的差别只有四处，全部集中在下面的常量里：
+由此收敛掉四处方言差异，全部只剩一种写法：
 
-1. 占位符：``?`` 与 ``%s``；
-2. 灌种子的 upsert：``INSERT OR REPLACE`` 与 ``ON CONFLICT ... DO UPDATE``；
-3. 幂等插入：``INSERT OR IGNORE`` 与 ``ON CONFLICT DO NOTHING``；
-4. 会话序号 ``seq``：Postgres 下 ``MAX(seq)+1`` 会撞唯一索引，必须重试。
+1. 占位符：统一写 ``?``，落库前由 ``_sql`` 翻成 psycopg 的 ``%s``（只此一处转换）；
+2. 灌种子的 upsert：``ON CONFLICT (id) DO UPDATE``；
+3. 幂等插入：``ON CONFLICT DO NOTHING``；
+4. 会话序号 ``seq``：``MAX(seq)+1`` 并发下会撞唯一索引，靠重试收敛。
 
-除这四处之外的逻辑**只有一份**，接口对调用方完全一样——所以要换后端只改配置。
+并发模型没变：单连接 + 进程内锁。多副本部署时每个副本各持一条连接，
+靠数据库的行锁与唯一索引保证正确性。
 """
 
 from __future__ import annotations
@@ -18,21 +20,18 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
-import sqlite3
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from uuid import uuid4
 
 import yaml
 
 from app.core.errors import ValidationError
 from app.security.masking import mask_pii
-
-Vendor = Literal["sqlite", "postgres"]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS contacts (
@@ -126,57 +125,55 @@ _UPDATES = {
 }
 
 # 灌种子：同一个 id 写第二次是「覆盖」而不是报错
-_SEED_UPSERT: dict[tuple[Vendor, str], str] = {
-    ("sqlite", "contacts"): "INSERT OR REPLACE INTO contacts VALUES (?, ?, ?, ?, ?, ?)",
-    (
-        "postgres",
-        "contacts",
-    ): (
+_SEED_UPSERT: dict[str, str] = {
+    "contacts": (
         "INSERT INTO contacts (id, name, phone, id_card, advisor, last_interaction_at) "
-        "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET "
         "name = EXCLUDED.name, phone = EXCLUDED.phone, id_card = EXCLUDED.id_card, "
         "advisor = EXCLUDED.advisor, last_interaction_at = EXCLUDED.last_interaction_at"
     ),
-    ("sqlite", "assets"): "INSERT OR REPLACE INTO assets VALUES (?, ?, ?, ?, ?, ?)",
-    (
-        "postgres",
-        "assets",
-    ): (
+    "assets": (
         "INSERT INTO assets (id, contact_id, product, status, expires_at, premium_cents) "
-        "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO UPDATE SET "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET "
         "contact_id = EXCLUDED.contact_id, product = EXCLUDED.product, "
         "status = EXCLUDED.status, expires_at = EXCLUDED.expires_at, "
         "premium_cents = EXCLUDED.premium_cents"
     ),
 }
 
-_INSERT_TASK_IGNORE: dict[Vendor, str] = {
-    "sqlite": (
-        "INSERT OR IGNORE INTO tasks "
-        "(id, customer_name, title, due_at, status, dedupe_key, created_at) "
-        "VALUES (?, ?, ?, ?, 'open', ?, ?)"
-    ),
-    "postgres": (
-        "INSERT INTO tasks "
-        "(id, customer_name, title, due_at, status, dedupe_key, created_at) "
-        "VALUES (%s, %s, %s, %s, 'open', %s, %s) ON CONFLICT DO NOTHING"
-    ),
-}
+_INSERT_TASK_IGNORE = (
+    "INSERT INTO tasks "
+    "(id, customer_name, title, due_at, status, dedupe_key, created_at) "
+    "VALUES (?, ?, ?, ?, 'open', ?, ?) ON CONFLICT DO NOTHING"
+)
 
-_INSERT_DECISION_IGNORE: dict[Vendor, str] = {
-    "sqlite": (
-        "INSERT OR IGNORE INTO actions "
-        "(id, thread_id, kind, status, detail, idem_key, result, created_at) "
-        "VALUES (?, ?, 'confirm_task', ?, ?, ?, ?, ?)"
-    ),
-    "postgres": (
-        "INSERT INTO actions "
-        "(id, thread_id, kind, status, detail, idem_key, result, created_at) "
-        "VALUES (%s, %s, 'confirm_task', %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING"
-    ),
-}
+_INSERT_DECISION_IGNORE = (
+    "INSERT INTO actions "
+    "(id, thread_id, kind, status, detail, idem_key, result, created_at) "
+    "VALUES (?, ?, 'confirm_task', ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING"
+)
+
+# 老库补列清单：只加列，幂等。新库由 SCHEMA 直接建全，跑这些语句是空转。
+_COLUMN_PATCHES = (
+    "ALTER TABLE actions ADD COLUMN IF NOT EXISTS idem_key TEXT",
+    "ALTER TABLE actions ADD COLUMN IF NOT EXISTS result TEXT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_at TEXT",
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS task_id TEXT",
+)
 
 SEQ_RETRIES = 5
+
+
+def masked_dsn(dsn: str) -> str:
+    """把连接串里的密码换成 ``***``：日志、异常、启动信息都可能带出它。"""
+
+    if "@" not in dsn or "//" not in dsn:
+        return dsn
+    head, tail = dsn.split("//", 1)
+    credentials, _, host = tail.partition("@")
+    user, _, _password = credentials.partition(":")
+    return f"{head}//{user}:***@{host}"
+
 
 # 进程内单调计数：给 runs 的同一轨迹排序用（时间戳在同一毫秒内不可靠）
 _RUN_SEQ = itertools.count(1)
@@ -273,22 +270,14 @@ class CustomerStore:
     """客户、任务、审计与对话流水的读写入口（同步实现）。
 
     异步调用方用 ``asyncio.to_thread`` 包一层；单连接 + 进程内锁的并发模型没变，
-    所以两种后端的读写语义一致，不会出现「换了库行为也跟着变」。
+    多副本部署时每个副本一条连接，正确性交给数据库的锁与唯一索引。
     """
 
-    def __init__(
-        self,
-        path: str | Path = ":memory:",
-        *,
-        dsn: str | None = None,
-        tenant_schema: str | None = None,
-    ) -> None:
-        if dsn and tenant_schema:
+    def __init__(self, dsn: str) -> None:
+        if not dsn.strip():
             raise ValidationError(
-                "dsn 与 tenant_schema 只能给一个", details={"field": "dsn/tenant_schema"}
+                "业务库必须配置 app.store_dsn", details={"field": "app.store_dsn"}
             )
-        self._vendor: Vendor = "postgres" if dsn else "sqlite"
-        self._path = str(path)
         self._dsn = dsn
         self._conn: Any = None
         self._lock = threading.Lock()
@@ -296,63 +285,20 @@ class CustomerStore:
     # ------------------------------------------------------------------ 生命周期
 
     def open(self) -> CustomerStore:
-        if self._vendor == "postgres":
-            self._conn = self._open_postgres()
-        else:
-            self._conn = self._open_sqlite()
+        self._conn = self._open_postgres()
         return self
 
-    def _open_sqlite(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.executescript(SCHEMA)
-        self._ensure_action_columns(conn)
-        self._ensure_task_columns(conn)
-        self._ensure_run_columns(conn)
-        conn.commit()
-        return conn
-
     def _open_postgres(self) -> Any:
-        # 延迟导入：只装 sqlite 的环境（默认安装）不因为这一行起不来
         import psycopg
         from psycopg.rows import dict_row
 
-        if not self._dsn:
-            raise ValidationError("Postgres 后端缺少 dsn", details={"field": "app.store_dsn"})
         conn = psycopg.connect(self._dsn, autocommit=True, row_factory=dict_row)
         conn.execute(SCHEMA)
-        # Postgres 老库也要补列：``ADD COLUMN IF NOT EXISTS`` 原生幂等，不用查 information_schema
-        conn.execute("ALTER TABLE runs ADD COLUMN IF NOT EXISTS task_id TEXT")
+        # 老库补列：ADD COLUMN IF NOT EXISTS 原生幂等，不用查 information_schema。
+        # 这是「最小迁移」——只加列、不改列、不删列；正式迁移交给 migrations/。
+        for statement in _COLUMN_PATCHES:
+            conn.execute(statement)
         return conn
-
-    @staticmethod
-    def _ensure_action_columns(conn: sqlite3.Connection) -> None:
-        """给老库补 ``actions`` 的新列：``CREATE TABLE IF NOT EXISTS`` 只对新库生效。
-
-        这是最小可用的迁移：只加列、不改列、不删列，跑多少次都幂等。
-        """
-
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(actions)").fetchall()}
-        if "idem_key" not in columns:
-            conn.execute("ALTER TABLE actions ADD COLUMN idem_key TEXT")
-        if "result" not in columns:
-            conn.execute("ALTER TABLE actions ADD COLUMN result TEXT")
-
-    @staticmethod
-    def _ensure_run_columns(conn: sqlite3.Connection) -> None:
-        """给老库补 ``runs.task_id``：待办生命周期要能从轨迹这一侧串起来。"""
-
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)").fetchall()}
-        if "task_id" not in columns:
-            conn.execute("ALTER TABLE runs ADD COLUMN task_id TEXT")
-
-    @staticmethod
-    def _ensure_task_columns(conn: sqlite3.Connection) -> None:
-        """给老库补 ``tasks.deleted_at``：软删除要看「什么时候删的」，不只是状态变了。"""
-
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
-        if "deleted_at" not in columns:
-            conn.execute("ALTER TABLE tasks ADD COLUMN deleted_at TEXT")
 
     def close(self) -> None:
         if self._conn is not None:
@@ -360,26 +306,28 @@ class CustomerStore:
             self._conn = None
 
     @property
-    def vendor(self) -> Vendor:
-        return self._vendor
+    def dsn(self) -> str:
+        """只给日志与诊断用；密码部分在打日志前由 ``masked_dsn`` 盖掉。"""
+
+        return self._dsn
 
     @property
     def conn(self) -> Any:
         if self._conn is None:
-            raise ValidationError("存储未打开：先调 open()", details={"store": self._path})
+            raise ValidationError(
+                "存储未打开：先调 open()", details={"store": masked_dsn(self._dsn)}
+            )
         return self._conn
 
-    def _q(self, sql: str) -> str:
-        """把统一的 ``?`` 占位符翻译成当前后端的写法。"""
+    @staticmethod
+    def _sql(sql: str) -> str:
+        """统一的 ``?`` 占位符翻译成 psycopg 的 ``%s``。整个文件只在这里做转换。"""
 
-        return sql if self._vendor == "sqlite" else sql.replace("?", "%s")
+        return sql.replace("?", "%s")
 
     def _execute(self, sql: str, params: tuple[object, ...] = ()) -> Any:
         with self._lock:
-            cursor = self.conn.execute(self._q(sql), params)
-            if self._vendor == "sqlite":
-                self.conn.commit()
-            return cursor
+            return self.conn.execute(self._sql(sql), params)
 
     # ------------------------------------------------------------------ 灌数据
 
@@ -395,7 +343,7 @@ class CustomerStore:
         with self._lock:
             for row in contacts:
                 self.conn.execute(
-                    _SEED_UPSERT[(self._vendor, "contacts")],
+                    self._sql(_SEED_UPSERT["contacts"]),
                     (
                         row["id"],
                         row["name"],
@@ -407,7 +355,7 @@ class CustomerStore:
                 )
             for row in assets:
                 self.conn.execute(
-                    _SEED_UPSERT[(self._vendor, "assets")],
+                    self._sql(_SEED_UPSERT["assets"]),
                     (
                         row["id"],
                         row["contact_id"],
@@ -417,8 +365,6 @@ class CustomerStore:
                         int(row.get("premium_cents", 0)),
                     ),
                 )
-            if self._vendor == "sqlite":
-                self.conn.commit()
         return len(contacts), len(assets)
 
     @staticmethod
@@ -513,7 +459,7 @@ class CustomerStore:
         task_id = "tk-" + hashlib.sha256(dedupe_key.encode("utf-8")).hexdigest()[:12]
         created = created_at or datetime.now(UTC).isoformat(timespec="seconds")
         self._execute(
-            _INSERT_TASK_IGNORE[self._vendor],
+            _INSERT_TASK_IGNORE,
             (task_id, customer_name, title, due_at, dedupe_key, created),
         )
         task = self.get_task(task_id)
@@ -618,7 +564,7 @@ class CustomerStore:
             try:
                 with self._lock:
                     row = self.conn.execute(
-                        self._q(
+                        self._sql(
                             "SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq "
                             "FROM messages WHERE thread_id = ?"
                         ),
@@ -628,7 +574,7 @@ class CustomerStore:
                     digest = hashlib.sha256(f"{thread_id}|{seq}|{role}".encode()).hexdigest()[:12]
                     message_id = "msg-" + digest
                     self.conn.execute(
-                        self._q(
+                        self._sql(
                             "INSERT INTO messages (id, thread_id, seq, role, content, meta, "
                             "tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
                         ),
@@ -643,8 +589,6 @@ class CustomerStore:
                             datetime.now(UTC).isoformat(timespec="seconds"),
                         ),
                     )
-                    if self._vendor == "sqlite":
-                        self.conn.commit()
                 return message_id
             except self._conflict_errors() as exc:
                 if attempt == SEQ_RETRIES - 1:
@@ -714,7 +658,7 @@ class CustomerStore:
 
         decision_id = "act-" + hashlib.sha256(idem_key.encode("utf-8")).hexdigest()[:12]
         self._execute(
-            _INSERT_DECISION_IGNORE[self._vendor],
+            _INSERT_DECISION_IGNORE,
             (
                 decision_id,
                 thread_id,
@@ -899,14 +843,11 @@ class CustomerStore:
         return rows
 
     def _conflict_errors(self) -> tuple[type[BaseException], ...]:
-        """唯一键冲突的异常类型。只装 sqlite 的环境不为此拉一个 psycopg 依赖。"""
-
-        if self._vendor == "sqlite":
-            return (sqlite3.IntegrityError,)
+        """唯一键冲突的异常类型：会话序号并发撞车时靠它重试。"""
 
         import psycopg
 
-        return (sqlite3.IntegrityError, psycopg.errors.UniqueViolation)
+        return (psycopg.errors.UniqueViolation,)
 
 
 def _to_run(row: Mapping[str, Any]) -> Run:

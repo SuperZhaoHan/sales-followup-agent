@@ -18,6 +18,7 @@ from app.agent.transcript import record_turn
 from app.api.deps import (
     get_agent_runtime,
     get_domain,
+    get_input_gate,
     get_llm_gateway,
     get_retriever,
     get_settings,
@@ -38,9 +39,10 @@ from app.llm.base import LLMMessage, LLMRequest
 from app.llm.gateway import LLMGateway
 from app.llm.prompts import PromptTemplate, get_template
 from app.retrieval.retriever import Retriever
+from app.risk.input_gate import InputGate
 from app.risk.models import RiskSubject
 from app.security.masking import StreamMasker, mask_pii
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -172,12 +174,15 @@ async def chat(
     retriever: Retriever = Depends(get_retriever),
     store: CustomerStore = Depends(get_store),
     runtime: AgentRuntime = Depends(get_agent_runtime),
+    input_gate: InputGate = Depends(get_input_gate),
 ) -> ChatEnvelope:
     template = _resolve_template(payload)
     started = time.perf_counter()
+    question = _last_user_text(payload)
+    # 进图之前先过内容规则：注入/超长在这里就 403，不花一次检索、不落任何一行
+    await input_gate.check(question, _subject(payload, request))
 
     if template is None:
-        question = _last_user_text(payload)
         intent = classify_intent(question, domain.intents)
 
         # ① 有副作用 → 转图。判据是「这一轮会不会改库」，不是「句子像不像提问」。
@@ -267,65 +272,66 @@ async def chat_stream(
     domain: DomainPack = Depends(get_domain),
     store: CustomerStore = Depends(get_store),
     runtime: AgentRuntime = Depends(get_agent_runtime),
+    input_gate: InputGate = Depends(get_input_gate),
 ) -> StreamingResponse:
     template = _resolve_template(payload)
+    # 流式入口同样先过闸：被拦时返回 403，不建立 SSE 连接
+    question = _last_user_text(payload)
+    await input_gate.check(question, _subject(payload, request))
 
     # 写动作在流式入口也必须转图：否则前端默认勾着「流式」，
     # 演示时打个"建个提醒"会被模型口头答应，库一行不动（假成功）。
     # 流式这里只发一帧事件，不逐字吐：确认框是结构，不是文本。
-    if template is None:
-        question = _last_user_text(payload)
-        if classify_intent(question, domain.intents) in WRITE_INTENTS:
-            customer_name = extract_customer_name(question, store.list_contact_names())
-            thread_id = payload.thread_id or f"chat-{uuid4().hex}"
-            outcome = await runtime.start(
-                thread_id, question, customer_name, _subject(payload, request)
-            )
-            record_turn(
-                store,
-                thread_id=thread_id,
-                question=question,
-                answer=outcome.question or "",
-                meta={
-                    "trace_id": outcome.trace_id,
-                    "status": outcome.status,
-                    "intent": outcome.intent,
-                    "customer_name": customer_name,
-                    "llm_called": False,
-                    "channel": "stream",
-                },
-                tenant_id=payload.tenant_id,
-            )
+    if template is None and classify_intent(question, domain.intents) in WRITE_INTENTS:
+        customer_name = extract_customer_name(question, store.list_contact_names())
+        thread_id = payload.thread_id or f"chat-{uuid4().hex}"
+        outcome = await runtime.start(
+            thread_id, question, customer_name, _subject(payload, request)
+        )
+        record_turn(
+            store,
+            thread_id=thread_id,
+            question=question,
+            answer=outcome.question or "",
+            meta={
+                "trace_id": outcome.trace_id,
+                "status": outcome.status,
+                "intent": outcome.intent,
+                "customer_name": customer_name,
+                "llm_called": False,
+                "channel": "stream",
+            },
+            tenant_id=payload.tenant_id,
+        )
 
-            async def confirm_stream() -> AsyncIterator[str]:
-                yield (
-                    "data: "
-                    + json.dumps(
-                        {
-                            "awaiting_confirm": {
-                                "thread_id": outcome.thread_id,
-                                "question": mask_pii(outcome.question or ""),
-                                "status": outcome.status,
-                            }
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n\n"
+        async def confirm_stream() -> AsyncIterator[str]:
+            yield (
+                "data: "
+                + json.dumps(
+                    {
+                        "awaiting_confirm": {
+                            "thread_id": outcome.thread_id,
+                            "question": mask_pii(outcome.question or ""),
+                            "status": outcome.status,
+                        }
+                    },
+                    ensure_ascii=False,
                 )
-                yield "data: [DONE]\n\n"
-
-            return StreamingResponse(
-                confirm_stream(),
-                media_type="text/event-stream",
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                + "\n\n"
             )
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            confirm_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     llm_request = _build_request(payload, settings, template)
     subject = _subject(payload, request)
     template_fingerprint = template.fingerprint() if template else None
 
     # 读分支也走同一个循环；真逐字流式要 answer 节点支持 stream，这一步先给整段
-    question = _last_user_text(payload)
     thread_id = payload.thread_id or f"chat-{uuid4().hex}"
     asked = None
     if template is None:

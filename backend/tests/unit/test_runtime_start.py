@@ -13,7 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.agent.graph import GraphDeps, build_graph
 from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.runtime import AgentRuntime
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 TASK_CREATE = "给张伟建个提醒，下周三续保"
 # 这份词表与 insurance pack 同义：单测不读 pack 文件，就不该依赖 pack 的现状
@@ -65,18 +65,18 @@ class RecordingDeps:
         )
 
 
-def make_runtime(recorder: RecordingDeps) -> AgentRuntime:
+def make_runtime(recorder: RecordingDeps, store: CustomerStore) -> AgentRuntime:
     return AgentRuntime(
         graph=build_graph(recorder.deps(), checkpointer=InMemorySaver()),
-        store=CustomerStore(":memory:").open(),
+        store=store,
         ttl_seconds=300,
         saver_kind="memory",
     )
 
 
-async def test_start_stops_at_confirm_without_writing() -> None:
+async def test_start_stops_at_confirm_without_writing(store: CustomerStore) -> None:
     recorder = RecordingDeps()
-    runtime = make_runtime(recorder)
+    runtime = make_runtime(recorder, store)
 
     outcome = await runtime.start("t-31a", TASK_CREATE, "张伟")
 
@@ -87,9 +87,9 @@ async def test_start_stops_at_confirm_without_writing() -> None:
     assert recorder.commits == [], "停下来的意思是：还没写库"
 
 
-async def test_confirm_after_start_commits_once() -> None:
+async def test_confirm_after_start_commits_once(store: CustomerStore) -> None:
     recorder = RecordingDeps()
-    runtime = make_runtime(recorder)
+    runtime = make_runtime(recorder, store)
     await runtime.start("t-31b", TASK_CREATE, "张伟")
 
     result = await runtime.confirm("t-31b", True)
@@ -99,11 +99,11 @@ async def test_confirm_after_start_commits_once() -> None:
     assert recorder.commits[0]["customer_name"] == "张伟"
 
 
-async def test_chitchat_start_completes_without_confirm() -> None:
+async def test_chitchat_start_completes_without_confirm(store: CustomerStore) -> None:
     """闲聊不该弹确认框：跑完即结束，不能停在 interrupt 上等一个没人要的点击。"""
 
     recorder = RecordingDeps()
-    runtime = make_runtime(recorder)
+    runtime = make_runtime(recorder, store)
 
     outcome = await runtime.start("t-31c", TASK_CHITCHAT)
 

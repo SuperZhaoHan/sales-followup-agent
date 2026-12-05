@@ -3,7 +3,7 @@
 给一线销售用的客户跟进助手，接入渠道以企业微信为例。业务域固定为**保险续保**（`domains/insurance`），
 外壳可换行业：换一份 domain pack 就换一套话术、规则与知识库。
 
-技术栈：Python 3.12+ / FastAPI / Pydantic v2 / LangGraph / SQLite + pgvector / SSE / nginx / Docker Compose / k8s / GitHub Actions。
+技术栈：Python 3.12+ / FastAPI / Pydantic v2 / LangGraph / PostgreSQL 16（pgvector）/ SSE / nginx / Docker Compose / k8s / GitHub Actions。
 
 ## 一条链，五个动作
 
@@ -18,7 +18,7 @@
 ```
 
 读请求直接返回；写请求停下来等人点，确认后继续跑同一个图。
-对外两个接口：`POST /v1/chat` 起一轮，`POST /v1/tasks/confirm` 接着跑完挂起的那一步。
+对外四个接口：`POST /v1/chat` 起一轮、`POST /v1/chat/stream` 流式起一轮、`POST /v1/tasks/confirm` 接着跑完挂起的那一步、`GET /v1/tasks/pending`（含 `/{thread_id}` 单条）在进程重启后把「还没点的确认」重新列出来。
 
 ## 能力与状态
 
@@ -34,18 +34,21 @@
 | 流式断连取消：客户端断开时取消正在跑的图，本轮标 `aborted`，不再产生写操作 | 已实现 | 断连 1.82 ms 返回、`CLIENT_DISCONNECTED`、新增任务/动作均 0；`benchmarks/2026-11-29-context/` |
 | 上下文预算：档案 > 召回片段 > 历史，按分数裁片段、按字符裁单段、卡 system 总长，截断留痕 | 已实现 | 20 轮历史同题：input 2747 → 1136 token（少 58.6%），到期日/资产状态仍在；`benchmarks/2026-11-29-context/` |
 | 操作审计 `actions`：一次写操作一行，幂等键 + 部分唯一索引 | 已实现 | `benchmarks/2026-11-28-idempotent-replay/` |
-| 状态持久化：`InMemorySaver` / `AsyncPostgresSaver` 可切换 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
+| 状态持久化：`AsyncPostgresSaver` 默认（`checkpoint_dsn` 留空即跟随业务库），`:memory:` 需显式指定 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
+| 重启恢复：挂起线程写进 `agent_threads` 索引，换一个进程仍能列出、取出文案、接着确认 | 已实现 | `tests/integration/test_recovery.py`（两个 `create_app` 实例） |
 | 一条轨迹两种视角：`runs` 表按 `trace_id` 串起一次请求的每个节点，落库节点另带 `task_id`，一个待办的建与撤可串 | 已实现 | `tests/integration/test_runs.py` |
-| 业务库双后端：SQLite（默认）/ Postgres（可选），同一套 store 接口，契约用例两边都跑 | 已实现 | `tests/integration/test_store_contract.py` |
-| 评测：31 条金标（读 17 / 写 7 / 拒答 7），一条命令出成功率、平均步数、单位成功成本、P95 延迟 | 已实现 | 28/31 = 90.3%，3.74 步，$0.000094/次成功，P95 1890.9 ms；`benchmarks/2026-11-29-eval/` |
-| 风控链：限流 / 配额 / 预算 / 注入检测 / 模型白名单 / 熔断 | 已实现 | — |
+| 业务库只有 Postgres：单一 store 实现，测试按「每用例一个临时 schema」隔离 | 已实现 | `tests/integration/test_store_contract.py` |
+| 评测：39 条金标（读 17 / 写 7 / 拒答 7 / 注入 8），一条命令出成功率、平均步数、单位成功成本、P95 延迟 | 已实现 | 31 条版基线 28/31 = 90.3%，3.74 步，$0.000094/次成功，P95 1890.9 ms；`benchmarks/2026-11-29-eval/` |
+| 入口闸：注入 / 超长 / 黑名单词在**进图之前**拦，命中 403 `RISK_4004` 且三张表零新增 | 已实现 | `tests/unit/test_input_gate.py`、`tests/integration/test_input_guard.py` |
+| 风控链：限流 / 配额 / 预算 / 注入检测 / 模型白名单 / 熔断（纯内容规则前移到入口闸，带状态的仍留网关） | 已实现 | — |
 | 观测：首字延迟、token、费用、往返耗时写日志与指标 | 已实现 | — |
 | 前端控制台：流式渲染、确认按钮、调用详情 | 已实现 | `frontend/assets/app.js` |
 | 多租户隔离 | **未实现**：`tenant_id` 由请求带入，进程层未校验 | — |
 | 真逐 token 流式 | **未实现**：按 SSE 帧下发，但模型输出整段到达 | — |
 
-测试：`353 passed / 19 skipped`（带 `PG_TEST_DSN` 跑真库为 `371 passed / 1 skipped`；跳过项需要真库或模型密钥）。
-CI：lint / format / test / mypy / bandit / pip-audit / 密钥扫描。
+测试：`380 passed / 1 skipped`（唯一跳过项是没装 `anthropic` 的适配器用例）。
+测试需要 Postgres：默认连本地容器 `sales-pg`（`0.0.0.0:5482`），可用 `PG_TEST_DSN` 覆盖；连不上直接失败，不静默跳过。
+CI：lint / format / test（三个 Python 版本，每个 job 带一个 pgvector service）/ mypy / bandit / pip-audit / 密钥扫描。
 
 ## 一次请求经过什么
 
@@ -75,6 +78,7 @@ POST /v1/chat
 |---|---|---|
 | 前端 | 3000 | 80 |
 | 后端 | 8080 | 8000 |
+| Postgres（pgvector） | 5482 | 5432 |
 | Redis（可选） | 6379 | 6379 |
 
 ```bash
@@ -86,16 +90,24 @@ cd deploy && docker compose up --build
 后端默认 `LLM_PROVIDER=fake`，不配密钥即可跑通全链路。接真模型改
 `backend/config/local.yaml` 的 `llm.provider`，密钥用 `secret://` 引用挂载。
 
-业务库默认 SQLite（`backend/data/app.db`，零外部依赖）。要切 Postgres，改两行配置即可：
+业务库只有 Postgres 一种后端，配置项就一条（`app.store_dsn`，必填，空值启动即失败）：
 
 ```yaml
 app:
-  store_driver: postgres
-  store_dsn: postgresql://postgres:secret@localhost:5432/app
+  store_dsn: postgresql://postgres:postgres@localhost:5482/postgres
 ```
 
-容器部署时镜像还要带 `pg` 扩展：`--build-arg EXTRAS="anthropic,redis,otel,graph,pg"`。
-切过去之后 `store_path` 不再参与读写，五张业务表都落在一个库里，不会出现半张在文件、半张在库。
+本地跑（compose 里已经有 `postgres` 服务，容器内连 `postgres:5432`；只想跑后端时用宿主机端口）：
+
+```bash
+docker run -d --name sales-pg -e POSTGRES_PASSWORD=postgres \
+  -p 5482:5432 pgvector/pgvector:pg16
+cd backend && .venv/bin/python -m pytest -q       # 每个用例自动建/删一个 schema
+```
+
+`agent.checkpoint_dsn` 留空即跟随 `store_dsn`：同一个库、另外三张 `checkpoint*` 表加一张
+`agent_threads` 索引表。这样重启（或换副本）之后，挂起的确认框还在，`GET /v1/tasks/pending` 列得出来。
+真正要一个独立库时才填这个字段；写 `:memory:` 是显式的「重启即丢」，只给一次性脚本用。
 
 ## 目录
 
@@ -115,11 +127,14 @@ app:
 
 ## 已知边界
 
-- 业务库默认单文件 SQLite（`seq` 靠进程内写锁），理由只有一个：**克隆下来就能跑，不需要先装库**；
-  库类型属于客户已有的基础设施，不该由项目替客户选——可切 Postgres（同一套接口、同一份契约用例），
-  切换后 `seq` 靠唯一索引冲突重试；多副本、行级权限、备份/PITR 这些要求出现时就该切；
-- 向量索引在 Postgres + pgvector，checkpoint 可切 Postgres，三处存储各自独立；
-- `agent.checkpoint_dsn` 默认空 → `InMemorySaver`，重启丢线程，挂起的确认会变成「查不到」；
+- 业务库只有 Postgres 一种后端：代价是「克隆下来先得起一个库」（`docker run` 一行），换来的是
+  `seq` 靠唯一索引冲突重试、行级权限、备份/PITR 都变成库的事，不用再维护两套占位符与两套 DDL；
+- 业务库、向量库、checkpoint 现在**共用一个实例**（不同表），彼此仍不共享事务：确认写业务表与写
+  checkpoint 是两次提交，中间失败会留下「任务写了、checkpoint 没更新」这种半格状态，靠幂等键重放收口；
+- `agent_threads` 是派生索引，不是状态：索引坏了 `scripts/rebuild_threads.py` 能从 checkpoint 重建；
+  索引过期只让列表页不显示，不影响 `confirm`（TTL 判的是 checkpoint 里的暂停时间）；
+- `GET /v1/tasks/pending` 只列 `awaiting_confirm`，且默认上限 20 条；没在等人的线程单条查询返回 404 `NO_PENDING`；
+- 没有「确认框自动清理」任务：过期线程只是不再出现在列表里，checkpoint 行仍在增长，需与 `messages` 一起做保留策略；
 - `messages` 原文保留 90 天的策略已定口径，**清理任务未实现**；
 - 轨迹的节点顺序靠进程内 `seq`；改一行代码不改契约，但多副本部署下**不能**用它排跨进程的先后，
   真要多机串行得换统一序列或按 `created_at + 插入序` 在库侧定序；

@@ -5,6 +5,8 @@ metadata:
   labels:
     app: sales-followup-agent
 spec:
+  # 两个副本能同时存在，前提是状态在库里：checkpoint 与索引都在 Postgres，
+  # 副本之间不共享内存。若把 checkpoint_dsn 设成 ":memory:"，这里必须回到 1。
   replicas: 2
   selector:
     matchLabels:
@@ -31,6 +33,16 @@ spec:
               value: prod
             - name: APP_CONFIG_DIR
               value: /app/config
+            # 业务库连接串：真实值放在 secret 里，不进 ConfigMap
+            - name: APP__APP__STORE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: sales-followup-agent-secrets
+                  key: store_dsn
+            # checkpoint 不单独注入：留空即跟随业务库（同一个 DSN、另外三张表）。
+            # 只有确实要独立一个库时才加 APP__AGENT__CHECKPOINT_DSN
+            - name: APP__AGENT__CONFIRM_TTL_SECONDS
+              value: "300"
           volumeMounts:
             - name: config
               mountPath: /app/config

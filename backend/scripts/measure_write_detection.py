@@ -14,10 +14,11 @@ import statistics
 import time
 
 from langgraph.checkpoint.memory import InMemorySaver
+from pg_scratch import open_scratch
 
 from app.agent.graph import GraphDeps, build_graph, thread_config
+from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.tasks import make_committer
-from app.store.sqlite_store import CustomerStore
 
 #: (话术, 期望是否"写操作需要确认", 说明)
 CASES: tuple[tuple[str, bool, str], ...] = (
@@ -46,7 +47,7 @@ CASES: tuple[tuple[str, bool, str], ...] = (
 
 
 async def main() -> None:
-    store = CustomerStore(":memory:").open()
+    store = open_scratch("write_detection")
 
     async def lookup_customer(name: str) -> str:
         return f"{name}，保单 2026-12-05 到期，最近一次跟进 11-20"
@@ -64,9 +65,22 @@ async def main() -> None:
     # 删除类用例需要一个已存在的待办，否则会先撞上「没有可撤销的待办」
     store.add_task(customer_name="张伟", title="3 天后回访", dedupe_key="det-seed-task")
 
+    async def answer_question(_question: str, *_args, **_kwargs):
+        # 这个脚本只量「该不该弹确认框」，读路径的回答内容不参与判定，给个空壳即可
+        return KnowledgeAnswer(
+            text="",
+            hits=(),
+            citations=(),
+            traceable=None,
+            refused=False,
+            llm_called=False,
+            dropped_labels=(),
+        )
+
     deps = GraphDeps(
         lookup_customer=lookup_customer,
         retrieve_knowledge=retrieve_knowledge,
+        answer_question=answer_question,
         commit_task=make_committer(store),
         find_task=find_task,
         delete_task=delete_task,

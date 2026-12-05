@@ -7,14 +7,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 
-import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.graph import GraphDeps, build_graph, resume, thread_config
 from app.agent.tasks import dedupe_key, make_committer
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 from app.tools.create_task import build_create_task_tool
 from app.tools.registry import (
     execute,
@@ -25,13 +24,6 @@ from app.tools.registry import (
 )
 
 CREATE_TASK = "帮张伟建个待办，3 天后提醒我打电话确认续保"
-
-
-@pytest.fixture
-def store() -> Iterator[CustomerStore]:
-    s = CustomerStore(":memory:").open()
-    yield s
-    s.close()
 
 
 class Deps:

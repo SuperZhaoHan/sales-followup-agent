@@ -8,11 +8,9 @@ from __future__ import annotations
 
 import json
 import statistics
-import tempfile
 import time
-from pathlib import Path
 
-from app.store.sqlite_store import CustomerStore
+from pg_scratch import scratch_store
 
 QUESTION = "给张伟建个提醒，下周三续保"
 ANSWER = "确认创建任务「为张伟确认续保」？"
@@ -40,10 +38,7 @@ def _median(values: list[float]) -> float:
 
 
 def main() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "app.db"
-        store = CustomerStore(path).open()
-
+    with scratch_store("messages") as store:
         write_ms: list[float] = []
         for turn in range(TURNS):
             started = time.perf_counter()
@@ -87,10 +82,11 @@ def main() -> None:
 
         total_bytes = int(
             store.conn.execute(
-                "SELECT COALESCE(SUM(LENGTH(content) + LENGTH(meta) + 60), 0) FROM messages"
-            ).fetchone()[0]
+                "SELECT COALESCE(SUM(LENGTH(content) + LENGTH(meta) + 60), 0) AS total "
+                "FROM messages"
+            ).fetchone()["total"]
         )
-        rows = int(store.conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
+        rows = int(store.conn.execute("SELECT COUNT(*) AS count FROM messages").fetchone()["count"])
 
         print(f"写一轮（问+答两条）  中位 {_median(write_ms)} ms（{TURNS} 轮）")
         print(f"读一整轮             中位 {_median(read_ms)} ms（含 meta 反序列化）")

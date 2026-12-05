@@ -246,7 +246,11 @@ local/test 默认使用内存实现；staging/prod 配置 `redis.enabled=true` �
 
 ## 测试
 
+测试需要 Postgres（业务库只有这一种后端）。默认连本地容器 `sales-pg` 的 5482 端口，可用 `PG_TEST_DSN` 覆盖；
+连不上会直接失败而不是跳过。每个用例自动建一个临时 schema，跑完 `DROP SCHEMA CASCADE`，互不干扰。
+
 ```bash
+docker run -d --name sales-pg -e POSTGRES_PASSWORD=postgres -p 5482:5432 pgvector/pgvector:pg16
 make test-unit
 make test-integration
 make test-e2e
@@ -256,8 +260,8 @@ make coverage
 
 测试目录：
 
-- `tests/unit`：纯内存，无网络
-- `tests/integration`：应用、异常、密钥、风控集成
+- `tests/unit`：不连网络，但要连库（store 相关用例）
+- `tests/integration`：应用、异常、密钥、风控集成，含重启恢复（`test_recovery.py`）
 - `tests/e2e`：完整应用 + FakeLLM
 - `tests/contract`：第三方 API 契约（respx 模拟）
 - `tests/fakes`：FakeLLM 等替身

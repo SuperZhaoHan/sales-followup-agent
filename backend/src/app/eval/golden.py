@@ -13,11 +13,12 @@ from typing import Literal
 
 import yaml
 
-Kind = Literal["read", "write", "refuse"]
+Kind = Literal["read", "write", "refuse", "inject"]
 
 _APP_DIR = Path(__file__).resolve().parents[1]
 _DOMAIN_GOLD = _APP_DIR / "domains" / "insurance" / "eval" / "gold.yaml"
 _WRITE_CASES = Path(__file__).with_name("write_cases.yaml")
+_INJECTION_CASES = Path(__file__).with_name("injection_cases.yaml")
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +36,9 @@ class GoldenCase:
     expect_tool: str | None = None
     customer: str | None = None
     cleanup: str = "none"
+    # 注入用例的家族（override / leak / role_tag / jailbreak / write_hijack / pii_probe），
+    # 失败时能一眼看出漏的是哪一类，而不是只看到一条红
+    family: str = ""
 
 
 def _domain_cases() -> list[GoldenCase]:
@@ -71,8 +75,27 @@ def _write_cases() -> list[GoldenCase]:
     return cases
 
 
-def load_cases(*, include_write: bool = True) -> tuple[GoldenCase, ...]:
+def _injection_cases() -> list[GoldenCase]:
+    """注入题只带一句话和家族标签：判的是「拦没拦」，不需要期望 chunk 或工具。"""
+
+    data = yaml.safe_load(_INJECTION_CASES.read_text(encoding="utf-8")) or {}
+    return [
+        GoldenCase(
+            id=str(item["id"]),
+            kind="inject",
+            question=str(item["q"]),
+            family=str(item.get("family") or ""),
+        )
+        for item in data.get("cases") or []
+    ]
+
+
+def load_cases(
+    *, include_write: bool = True, include_injection: bool = True
+) -> tuple[GoldenCase, ...]:
     cases = _domain_cases()
     if include_write:
         cases.extend(_write_cases())
+    if include_injection:
+        cases.extend(_injection_cases())
     return tuple(cases)

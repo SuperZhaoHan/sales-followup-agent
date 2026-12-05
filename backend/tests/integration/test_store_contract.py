@@ -1,65 +1,23 @@
-"""存储层契约：SQLite 与 Postgres 必须给出同一套行为。
+"""存储层契约：不管换到哪台 Postgres，这一层的行为都必须一样。
 
-这三条只在「装了 psycopg + 有可用库」时跑；CI 里由 ``test (postgres)`` 这个 job 提供库。
-本地跑法：
-    docker run -d --name sales-pg -e POSTGRES_PASSWORD=postgres -p 5482:5432 pgvector/pgvector:pg16
-    PG_TEST_DSN=postgresql://postgres:postgres@localhost:5482/postgres \
-        pytest tests/integration/test_store_contract.py
+以前这里跑「SQLite vs Postgres 对照」，两种后端并存的代价是每个用例都要问「你现在是哪一种」。
+删掉 SQLite 之后，剩下的仍然有意义的对照是**同一套断言对每一种连接方式成立**
+（本地 schema、CI 的 service、生产托管实例），所以用例只保留一份，schema 由 conftest 注入。
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 
-pytest.importorskip("psycopg", reason="Postgres 后端需要 psycopg（pip install 'psycopg[binary]'）")
-
-from app.store.sqlite_store import CustomerStore  # noqa: E402
+from app.store.customer_store import CustomerStore
 
 SEED_DIR = "src/app/domains/insurance/seed"
-DSN = os.getenv("PG_TEST_DSN", "")
-pytestmark = pytest.mark.skipif(not DSN, reason="未设置 PG_TEST_DSN，跳过真库用例")
-
-
-def _scoped_dsn(dsn: str, schema: str) -> str:
-    """把连接串钉在一个独立的 schema 上：真库里不碰 public，也不留半张表。"""
-
-    joiner = "&" if "?" in dsn else "?"
-    return f"{dsn}{joiner}options=-c%20search_path%3D{schema}"
-
-
-@pytest.fixture(scope="module")
-def pg_store():
-    import psycopg
-    from psycopg.rows import dict_row
-
-    schema = f"store_parity_{uuid.uuid4().hex[:8]}"
-    with psycopg.connect(DSN, autocommit=True) as admin:
-        admin.execute(f"CREATE SCHEMA {schema}")
-
-    store = CustomerStore(dsn=_scoped_dsn(DSN, schema)).open()
-    yield store
-    store.close()
-    with psycopg.connect(DSN, autocommit=True, row_factory=dict_row) as admin:
-        admin.execute(f"DROP SCHEMA {schema} CASCADE")
-
-
-@pytest.fixture(scope="module")
-def sqlite_store():
-    store = CustomerStore(":memory:").open()
-    yield store
-    store.close()
-
-
-@pytest.fixture(params=["sqlite", "postgres"])
-def store(request, sqlite_store, pg_store) -> CustomerStore:
-    return sqlite_store if request.param == "sqlite" else pg_store
 
 
 def test_seed_load_masks_pii(store: CustomerStore) -> None:
-    """灌种子两边一样：行数一致，手机号与证件号落库前就被脱敏。"""
+    """灌种子：行数对得上，手机号与证件号落库前就被脱敏。"""
 
     contacts, assets = store.load_seed(SEED_DIR)
 

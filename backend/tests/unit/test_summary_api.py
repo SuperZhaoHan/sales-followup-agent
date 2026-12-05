@@ -10,25 +10,17 @@ from __future__ import annotations
 from app.agent.brief import build_brief
 from app.agent.summary import build_summary_request
 from app.domains import load_domain
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 
-def _store() -> CustomerStore:
+def _request_for(store: CustomerStore, name: str):
     pack = load_domain("insurance")
-    store = CustomerStore(":memory:").open()
-    store.load_seed(pack.root / "seed")
-    return store
-
-
-def _request_for(name: str):
-    pack = load_domain("insurance")
-    store = _store()
     brief = build_brief(store, name)
     return pack, build_summary_request(pack, brief, model="fake-model", max_tokens=512)
 
 
-def test_request_carries_three_variables_into_entry_template() -> None:
-    pack, request = _request_for("张伟")
+def test_request_carries_three_variables_into_entry_template(seeded_store: CustomerStore) -> None:
+    pack, request = _request_for(seeded_store, "张伟")
     assert request is not None
     assert request.system is not None
     # 三段变量的内容必须真的落在 system 里，而不是只把占位符替换成空串
@@ -40,9 +32,9 @@ def test_request_carries_three_variables_into_entry_template() -> None:
     assert request.metadata["prompt_template"] == pack.entry.fingerprint()
 
 
-def test_unknown_customer_builds_no_request() -> None:
+def test_unknown_customer_builds_no_request(seeded_store: CustomerStore) -> None:
     # 查无此人时返回 None —— 这是「不调模型」的唯一闸门
-    _, request = _request_for("张三")
+    _, request = _request_for(seeded_store, "张三")
     assert request is None
 
 

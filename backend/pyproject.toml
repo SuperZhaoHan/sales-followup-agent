@@ -20,6 +20,8 @@ dependencies = [
   "httpx>=0.28.0",
   "prometheus-client>=0.21.0",
   "python-dotenv>=1.0.1",
+  # 业务库只有 Postgres：psycopg 不是「可选后端」，是运行前提
+  "psycopg[binary]>=3.2",
 ]
 
 [project.optional-dependencies]

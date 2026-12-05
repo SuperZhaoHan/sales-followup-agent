@@ -10,6 +10,7 @@ import argparse
 import time
 
 from eval_common import build_embedder, describe
+from pg_scratch import open_scratch
 
 from app.core.config import load_config
 from app.domains import load_domain
@@ -17,14 +18,14 @@ from app.retrieval.factory import build_vector_store
 from app.tools.bootstrap import bootstrap_domain
 
 
-def run(label: str, settings, pack, embedder, *, mode: str) -> dict[str, float]:
+def run(label: str, settings, pack, embedder, store_dsn: str, *, mode: str) -> dict[str, float]:
     store = build_vector_store(
         settings.retrieval.model_copy(update={"indexing": mode}), dim=settings.embedding.dim
     )
     started = time.perf_counter()
     boot = bootstrap_domain(
         pack,
-        ":memory:",
+        store_dsn,
         embedder,
         min_score=settings.retrieval.min_score,
         vector_store=store,
@@ -51,9 +52,11 @@ def main() -> int:
     embedder = build_embedder("hash" if args.embedder == "hash" else "real")
     backend, table = settings.retrieval.backend, settings.retrieval.table
     print(f"backend={backend} table={table} embedder={describe(embedder)}")
-    run("冷启动 sync（库是空的）", settings, pack, embedder, mode="sync")
-    run("热启动 sync（库已建好）", settings, pack, embedder, mode="sync")
-    run("只读启动 readonly", settings, pack, embedder, mode="readonly")
+    # 三次跑同一个 schema：冷启动建表灌种子，热启动才真的「库已建好」
+    scratch = open_scratch("startup")
+    run("冷启动 sync（库是空的）", settings, pack, embedder, scratch.dsn, mode="sync")
+    run("热启动 sync（库已建好）", settings, pack, embedder, scratch.dsn, mode="sync")
+    run("只读启动 readonly", settings, pack, embedder, scratch.dsn, mode="readonly")
     return 0
 
 

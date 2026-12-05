@@ -24,6 +24,7 @@ from app.observability.metrics import router as metrics_router
 from app.observability.tracing import setup_tracing
 from app.retrieval.factory import build_embedder_from_settings, build_vector_store
 from app.risk.engine import build_risk_engine
+from app.risk.input_gate import build_input_gate
 from app.security.secrets.factory import build_secret_resolver, validate_required_secrets
 from app.tools.bootstrap import bootstrap_domain, min_score_from
 
@@ -46,16 +47,22 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
         vector_store = build_vector_store(settings.retrieval, dim=settings.embedding.dim)
         boot = bootstrap_domain(
             domain,
-            settings.app.store_path,
+            str(settings.app.store_dsn),
             embedder,
             min_score=settings.retrieval.min_score,
             vector_store=vector_store,
             indexing=settings.retrieval.indexing,
-            store_dsn=settings.app.store_dsn if settings.app.store_driver == "postgres" else None,
         )
         # 工具没登记，模型点名也调不到
         tools = boot.tools
         risk = build_risk_engine(settings)
+        # 入口闸只装纯内容规则：注入/超长/黑名单词。带状态的限流、配额、预算仍留在网关。
+        input_gate = build_input_gate(
+            max_input_chars=settings.risk.max_input_chars,
+            injection_enabled=settings.risk.prompt_injection_enabled,
+            blocked_terms=tuple(settings.risk.blocked_terms),
+            enabled=settings.risk.enabled,
+        )
         llm = await build_llm_gateway(settings, secrets, risk)
         # 图的运行时：checkpoint 存哪由配置决定，内存 saver 会在启动日志里告警
         agent = await build_agent_runtime(
@@ -86,6 +93,7 @@ def create_app(settings: AppConfig | None = None) -> FastAPI:
         application.state.retriever = boot.retriever
         application.state.secrets = secrets
         application.state.risk = risk
+        application.state.input_gate = input_gate
         application.state.llm = llm
         application.state.agent = agent
         application.state.ready = True

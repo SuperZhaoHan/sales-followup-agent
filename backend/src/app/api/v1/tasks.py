@@ -1,10 +1,16 @@
-"""写操作确认接口：``POST /v1/tasks/confirm``。
+"""写操作确认接口。
+
+- ``POST /v1/tasks/confirm``：点确认/拒绝。
+- ``GET /v1/tasks/pending``：还有哪些确认框没点——进程重启后靠它把界面恢复出来。
+- ``GET /v1/tasks/pending/{thread_id}``：单条的确认文案（问什么、建议怎么处理）。
 
 接口只做三件事：收参数、交给服务层判、把结果映射成 HTTP。
 TTL/幂等/审计都在服务层，接口改动不该影响这些规则。
 """
 
 from __future__ import annotations
+
+from datetime import datetime
 
 import structlog
 from fastapi import APIRouter, Depends
@@ -13,9 +19,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agent.runtime import AgentRuntime
 from app.api.deps import get_agent_runtime, get_store
 from app.api.v1.actor import current_actor
-from app.core.errors import ConflictError, PermissionDeniedError
+from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
 from app.security.roles import Actor, ensure_confirm_permission
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -33,6 +39,62 @@ class ConfirmRequest(BaseModel):
 class ConfirmResponse(BaseModel):
     status: str
     task_id: str | None = None
+
+
+class PendingThread(BaseModel):
+    """列表页一行。只放索引里的字段，确认文案要单条再取。"""
+
+    thread_id: str
+    customer_name: str = ""
+    status: str
+    last_node: str = ""
+    expires_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class PendingList(BaseModel):
+    items: list[PendingThread]
+
+
+class PendingDetail(BaseModel):
+    thread_id: str
+    question: str
+    advice: str
+    customer_name: str = ""
+    stage: str | None = None
+    intent: str | None = None
+    last_node: str = "await_confirm"
+    expires_at: datetime | None = None
+    expires_in_seconds: float | None = None
+
+
+@router.get("/pending", response_model=PendingList)
+async def list_pending_endpoint(
+    limit: int = 20,
+    _actor: Actor = Depends(current_actor),
+    runtime: AgentRuntime = Depends(get_agent_runtime),
+) -> PendingList:
+    """重启后第一件事：把「还挂在那儿的确认」列出来，而不是让用户重问一遍。"""
+
+    rows = await runtime.pending(limit=max(1, min(limit, 100)))
+    return PendingList(items=[PendingThread(**row) for row in rows])
+
+
+@router.get("/pending/{thread_id}", response_model=PendingDetail)
+async def get_pending_endpoint(
+    thread_id: str,
+    _actor: Actor = Depends(current_actor),
+    runtime: AgentRuntime = Depends(get_agent_runtime),
+) -> PendingDetail:
+    """单条恢复：文案取自 checkpoint 里的 interrupt 载荷，不加字也不猜。"""
+
+    detail = await runtime.pending_detail(thread_id)
+    if detail is None:
+        # 404 而不是空对象：客户端据此知道「这条已经不在等人了」，该刷新列表
+        raise NotFoundError(
+            "该线程没有待确认的操作", details={"thread_id": thread_id, "code": "NO_PENDING"}
+        )
+    return PendingDetail(**detail)
 
 
 @router.post("/confirm", response_model=ConfirmResponse)

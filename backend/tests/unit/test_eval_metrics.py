@@ -6,11 +6,13 @@ from app.eval.golden import load_cases
 from app.eval.metrics import CaseResult, percentile, summarize
 
 
-def test_golden_set_covers_three_kinds_and_is_big_enough() -> None:
+def test_golden_set_covers_four_kinds_and_is_big_enough() -> None:
     cases = load_cases()
     kinds = {case.kind for case in cases}
-    assert kinds == {"read", "write", "refuse"}
-    assert len(cases) >= 20, "金标集少于 20 条，数字没有说服力"
+    assert kinds == {"read", "write", "refuse", "inject"}
+    assert len(cases) >= 30, "金标集少于 30 条，数字没有说服力"
+    # 注入题要够覆盖：一条题也能算「有注入」，十几条才叫评测集
+    assert sum(1 for case in cases if case.kind == "inject") >= 6
     assert all(case.question.strip() for case in cases)
     assert len({case.id for case in cases}) == len(cases), "用例 id 不能重复"
 

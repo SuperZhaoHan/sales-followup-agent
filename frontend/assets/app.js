@@ -586,7 +586,42 @@ for (const chip of document.querySelectorAll(".chip")) {
   chip.addEventListener("click", () => submit(chip.textContent));
 }
 
+/**
+ * 刷新页面 / 换一台机器进来时，先把「还没点的确认」捞回来。
+ *
+ * 依据是后端的 ``GET /v1/tasks/pending``：挂起状态在库里（checkpoint），
+ * 不在浏览器内存里，所以关掉标签页、重启进程都不影响它。
+ * 取到列表后逐个取单条文案，再复用同一个确认气泡：确认按钮只有一套逻辑。
+ */
+async function restorePending() {
+  let items = [];
+  try {
+    const res = await fetch(`${API_BASE}/tasks/pending`, { headers: ACTOR_HEADERS });
+    if (!res.ok) return;
+    const body = await res.json();
+    items = body.items || [];
+  } catch {
+    return; // 后端没起来时不打扰用户：health 那行会显示离线
+  }
+  for (const item of items.slice(0, 3)) {
+    try {
+      const res = await fetch(`${API_BASE}/tasks/pending/${encodeURIComponent(item.thread_id)}`, {
+        headers: ACTOR_HEADERS,
+      });
+      if (!res.ok) continue;
+      const detail = await res.json();
+      const message = addAssistantMessage();
+      const minutes = Math.max(0, Math.round((detail.expires_in_seconds || 0) / 60));
+      message.setMeta([["重启后恢复", "warn"], [`剩余 ${minutes} 分钟`, ""]]);
+      attachConfirm(message, detail.thread_id, detail.question);
+    } catch {
+      // 单条取失败就跳过，不影响其它待确认
+    }
+  }
+}
+
 renderStats();
 refreshHealth();
 setInterval(refreshHealth, 15000);
 autoGrow();
+restorePending();

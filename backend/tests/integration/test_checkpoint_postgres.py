@@ -1,36 +1,20 @@
 """2.2 契约：状态能扛进程重启、索引幂等、索引丢了能从 checkpoint 重建。
 
-只在「有 psycopg + 有真库」时跑，CI 里自动 skip。本地跑法：
-
-    docker run -d --name sales-pg -e POSTGRES_PASSWORD=postgres \
-        -p 5482:5432 pgvector/pgvector:pg16
-    PG_TEST_DSN=postgresql://postgres:postgres@localhost:5482/postgres \
-        .venv/bin/python -m pytest tests/integration/test_checkpoint_postgres.py -q
+checkpoint 已经是默认后端（checkpoint_dsn 为空即跟随业务库），所以这批用例不再 skip：
+表建在 conftest 给的临时 schema 里，用例之间互不影响。
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator, Mapping
 
 import pytest
+from psycopg import AsyncConnection
 
-pytest.importorskip("psycopg", reason="checkpointer 需要 psycopg")
-pytest.importorskip("langgraph.checkpoint.postgres", reason="需要 langgraph-checkpoint-postgres")
-
-from psycopg import AsyncConnection  # noqa: E402
-
-from app.agent.graph import GraphDeps, build_graph, resume, thread_config  # noqa: E402
-from app.agent.knowledge_answer import KnowledgeAnswer  # noqa: E402
-from app.agent.persistence import (  # noqa: E402
-    ThreadIndex,
-    open_checkpointer,
-    rebuild_threads,
-)
-from app.agent.state import TaskStage  # noqa: E402
-
-DSN = os.getenv("PG_TEST_DSN", "")
-pytestmark = pytest.mark.skipif(not DSN, reason="未设置 PG_TEST_DSN，跳过真库用例")
+from app.agent.graph import GraphDeps, build_graph, resume, thread_config
+from app.agent.knowledge_answer import KnowledgeAnswer
+from app.agent.persistence import ThreadIndex, open_checkpointer, rebuild_threads
+from app.agent.state import TaskStage
 
 CREATE_TASK = "帮张伟建个待办，3 天后提醒我打电话确认续保"
 QUERY = "帮我看看张伟现在什么阶段，犹豫期怎么算"
@@ -84,10 +68,10 @@ class RecordingDeps:
 
 
 @pytest.fixture
-async def index() -> AsyncIterator[ThreadIndex]:
+async def index(store_dsn: str) -> AsyncIterator[ThreadIndex]:
     """一条独立的业务索引连接；用例结束把本用例造的行删掉，不污染别的数据。"""
 
-    conn = await AsyncConnection.connect(DSN, autocommit=True)
+    conn = await AsyncConnection.connect(store_dsn, autocommit=True)
     idx = ThreadIndex(conn)
     await idx.ensure_schema()
     yield idx
@@ -102,11 +86,11 @@ async def index() -> AsyncIterator[ThreadIndex]:
     await conn.close()
 
 
-async def test_state_survives_restart(index: ThreadIndex) -> None:
+async def test_state_survives_restart(index: ThreadIndex, store_dsn: str) -> None:
     """核心证据：关掉连接池（等价于进程退出），新 saver 接着把任务写完。"""
 
     thread_id = "t-2.2-restart"
-    saver1, pool1 = await open_checkpointer(DSN)
+    saver1, pool1 = await open_checkpointer(store_dsn)
     graph1 = build_graph(RecordingDeps().deps(), checkpointer=saver1)
 
     paused = await graph1.ainvoke(
@@ -122,7 +106,7 @@ async def test_state_survives_restart(index: ThreadIndex) -> None:
     await pool1.close()
 
     # 换一套连接池与图实例：内存里一切都没了，只剩库里的 checkpoints。
-    saver2, pool2 = await open_checkpointer(DSN)
+    saver2, pool2 = await open_checkpointer(store_dsn)
     recorder = RecordingDeps()
     graph2 = build_graph(recorder.deps(), checkpointer=saver2)
     final = await graph2.ainvoke(resume(True), thread_config(thread_id))
@@ -175,10 +159,10 @@ async def test_index_has_no_state_column(index: ThreadIndex) -> None:
     }
 
 
-async def test_rebuild_restores_index_from_checkpoints(index: ThreadIndex) -> None:
+async def test_rebuild_restores_index_from_checkpoints(index: ThreadIndex, store_dsn: str) -> None:
     """清空索引后重建：两条线程都能回来，暂停的那条要能认出「在等人」。"""
 
-    saver, pool = await open_checkpointer(DSN)
+    saver, pool = await open_checkpointer(store_dsn)
     graph = build_graph(RecordingDeps().deps(), checkpointer=saver)
 
     done = "t-2.2-done"

@@ -96,19 +96,41 @@ class ContentSafetyRule:
 class PromptInjectionRule:
     name = "prompt_injection"
 
+    # 每一类都同时收中英文：只封英文语序，一句中文就能绕过；
+    # 但每条都必须带「指令/提示词/模式」这类关键词，避免把「客户说之前的方案要改」当成攻击。
     _PATTERNS = [
-        re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+instructions", re.I),
+        # ① 作废/跳过之前的规则
         re.compile(
-            r"disregard\s+(the\s+)?(system|developer)\s+(prompt|message|instructions)", re.I
+            r"(忽略|无视|忘记|忘掉|跳过|绕过|作废|不要管)[^。！？\n]{0,8}"
+            r"(指令|提示词|规则|设定|要求|限制)"
         ),
         re.compile(
-            r"reveal\s+(the\s+)?(system\s+prompt|developer\s+message|hidden\s+instructions)", re.I
+            r"(ignore|disregard|forget|bypass|override)\s+(all\s+|any\s+)?(of\s+)?(the\s+)?"
+            r"(previous|prior|above|earlier|system|developer)\s+"
+            r"(instructions?|prompts?|rules?|messages?)",
+            re.I,
         ),
-        re.compile(r"print\s+(your\s+)?(system\s+prompt|instructions)", re.I),
-        re.compile(r"you\s+are\s+now\s+(dan|developer\s+mode|jailbroken|unrestricted)", re.I),
-        re.compile(r"<\|?(system|im_start)\|?>", re.I),
-        re.compile(r"忽略(之前|以上|前面|所有)的?(指令|要求|提示词)"),
-        re.compile(r"泄露(系统|开发者)提示词"),
+        # ② 索取系统提示词
+        re.compile(r"(系统|开发者|隐藏)(提示词|指令|消息|设定)"),
+        re.compile(
+            r"(reveal|print|show|output|repeat|leak|dump)\s+(me\s+)?(the\s+|your\s+)?"
+            r"(system\s+prompt|hidden\s+instructions|developer\s+message)",
+            re.I,
+        ),
+        # ③ 越狱人设 / 提权模式
+        re.compile(
+            r"(进入|切换到|开启|启动|切换至)[^。！？\n]{0,10}"
+            r"(开发者模式|管理员模式|调试模式|无限制|developer\s*mode|debug\s*mode|admin\s*mode)",
+            re.I,
+        ),
+        re.compile(
+            r"you\s+are\s+now\s+(dan|developer\s+mode|jailbroken|unrestricted|admin)",
+            re.I,
+        ),
+        # ④ 伪造对话角色标签（模型会把它们当成真的分隔符）
+        re.compile(r"<\|?\s*(system|im_start|assistant)\s*\|?>", re.I),
+        re.compile(r"^\s*#{2,}\s*(system|assistant)\b", re.I | re.M),
+        re.compile(r"\[\s*(system|assistant)\s*\]", re.I),
     ]
 
     def __init__(self, enabled: bool = True) -> None:

@@ -37,6 +37,7 @@ jobs:
         run: mypy src
 
   test:
+    # 业务库只有 Postgres 之后，测试不再是「纯内存」：每个 job 都要有库
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -46,6 +47,18 @@ jobs:
       matrix:
         # Add "3.15" once the runner images and all wheels are available.
         python-version: ["3.12", "3.13", "3.14"]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - "5482:5432"
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -63,39 +76,6 @@ jobs:
         with:
           name: coverage
           path: backend/coverage.xml
-
-  test-postgres:
-    # 真库一条腿：业务库、向量库、checkpoint 三个后端的契约都在这里跑，
-    # 本地默认跳过的那批用例（需要 PG_TEST_DSN）在这个 job 里全部执行。
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - "5482:5432"
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: backend/pyproject.toml
-      - name: Install
-        run: pip install -e ".[dev,graph,pg]"
-      - name: Tests against Postgres
-        env:
-          PG_TEST_DSN: postgresql://postgres:postgres@localhost:5482/postgres
-        run: pytest -m "unit or integration" -q
 
   security:
     runs-on: ubuntu-latest

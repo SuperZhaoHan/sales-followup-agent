@@ -2,10 +2,7 @@ app:
   name: sales-followup-agent
   version: 0.1.0
   domain: insurance
-  store_path: data/app.db
-  # 业务库后端：sqlite（默认；单文件、零外部依赖，本地与 CI 不需要容器）
-  # postgres（需要多副本、行级权限、备份/PITR 时才切；切了必须配 store_dsn）
-  store_driver: sqlite
+  # 业务库：只有 Postgres。本地用容器 sales-pg（deploy/docker-compose.yml 也带一个）
   store_dsn: null
 
 server:
@@ -88,7 +85,8 @@ retrieval:
 agent:
   # 确认窗口（秒）：超过就默认拒绝，避免「走开一小时回来顺手点了确认」
   confirm_ttl_seconds: 300
-  # checkpointer 的 PG 连接串；空 = 内存 saver（只适合本地/CI）
+  # checkpointer 的 PG 连接串。空 = 跟随业务库（同一个 DSN、另外三张表），
+  # 重启后挂起的确认框还在；写 ":memory:" 才是显式选内存（只给一次性脚本用）
   checkpoint_dsn: null
   # 会话记忆：最近 5 轮留原文，更早的压成槽位；0 = 关闭压缩
   max_history_turns: 5

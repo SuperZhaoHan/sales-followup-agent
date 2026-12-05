@@ -23,7 +23,7 @@ RUN groupadd --system --gid 999 app \
 
 WORKDIR /app
 COPY --from=builder /build/dist/*.whl /tmp/
-ARG EXTRAS="anthropic,redis,otel"
+ARG EXTRAS="anthropic,redis,otel,pg,graph"
 RUN pip install --no-cache-dir "$(ls /tmp/*.whl)[${EXTRAS}]" \
     && rm -rf /tmp/*.whl
 

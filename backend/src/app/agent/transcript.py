@@ -14,7 +14,7 @@ from typing import Any
 
 import structlog
 
-from app.store.sqlite_store import CustomerStore
+from app.store.customer_store import CustomerStore
 
 logger = structlog.get_logger(__name__)
 

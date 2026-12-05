@@ -16,6 +16,7 @@ import pytest
 from app.core.errors import ValidationError
 from app.domains import load_domain
 from app.retrieval.retriever import Retriever
+from app.store.customer_store import CustomerStore
 from app.tools.bootstrap import build_retriever
 from app.tools.knowledge_search import build_knowledge_search_tool
 from app.tools.registry import list_tools, reset_registry
@@ -61,11 +62,11 @@ async def test_top_k_overflow_rejected(tool) -> None:
     assert "top_k" in str(caught.value)
 
 
-def test_all_domain_tools_registered(retriever: Retriever) -> None:
+def test_all_domain_tools_registered(retriever: Retriever, seeded_store: CustomerStore) -> None:
     pack = load_domain("insurance")
-    from app.tools.bootstrap import open_store, register_domain_tools
+    from app.tools.bootstrap import register_domain_tools
 
-    store = open_store(":memory:", pack.root / "seed")
+    store = seeded_store
     names = register_domain_tools(pack, store, retriever)
     assert names == ("customer_profile", "knowledge_search", "create_task", "delete_task")
     assert len(list_tools()) == 4
