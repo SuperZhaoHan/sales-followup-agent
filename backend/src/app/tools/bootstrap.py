@@ -15,7 +15,7 @@ from app.retrieval.retriever import IndexingMode, Retriever, load_corpus
 from app.retrieval.store import VectorStore
 from app.store.customer_store import CustomerStore
 from app.tools.base import Tool
-from app.tools.create_task import build_create_task_tool
+from app.tools.create_order import build_create_order_tool
 from app.tools.customer_profile import build_customer_profile_tool
 from app.tools.delete_task import build_delete_task_tool
 from app.tools.knowledge_search import build_knowledge_search_tool
@@ -104,7 +104,7 @@ def build_toolset(
             min_score=min_score,
             **_optional_refusal(pack),
         ),
-        build_create_task_tool(store),
+        build_create_order_tool(store),
         build_delete_task_tool(store),
     )
 

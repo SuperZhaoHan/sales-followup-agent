@@ -115,10 +115,10 @@ def test_run_rows_are_ordered_and_scoped_by_trace(store: CustomerStore) -> None:
     store.record_run(
         trace_id=other,
         thread_id="contract-thread",
-        node="commit_task",
-        tool="create_task",
+        node="commit_order",
+        tool="create_order",
         task_id="tk-contract-1",
     )
     task_rows = store.runs_for_task("tk-contract-1")
-    assert [run.node for run in task_rows] == ["commit_task"]
+    assert [run.node for run in task_rows] == ["commit_order"]
     assert task_rows[0].trace_id == other

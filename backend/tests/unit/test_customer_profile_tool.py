@@ -94,7 +94,7 @@ async def test_empty_name_rejected(tool) -> None:
 def test_registered_tools_are_known_to_planner(store: CustomerStore) -> None:
     pack = load_domain("insurance")
     names = register_domain_tools(pack, store, build_retriever(pack.root / "corpus"))
-    assert names == ("customer_profile", "knowledge_search", "create_task", "delete_task")
+    assert names == ("customer_profile", "knowledge_search", "create_order", "delete_task")
     assert set(FakeLLMPlanner.actions).issubset(set(names))
     # 它只在 2.x 状态图的确认节点里被调，所以这里只断言它确实登记了
-    assert {"create_task", "delete_task"} <= set(names)
+    assert {"create_order", "delete_task"} <= set(names)

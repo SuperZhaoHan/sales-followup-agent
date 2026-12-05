@@ -32,7 +32,7 @@ class ProfileArgs(BaseModel):
     customer_name: str
 
 
-class TaskArgs(BaseModel):
+class OrderArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     customer_name: str
@@ -43,8 +43,8 @@ async def _read_profile(args: ProfileArgs) -> str:
     return f"客户 {args.customer_name}：保单 2026-03-01 到期"
 
 
-async def _create_task(args: TaskArgs) -> str:
-    return f"已为 {args.customer_name} 建任务：{args.content}"
+async def _create_order(args: OrderArgs) -> str:
+    return f"已为 {args.customer_name} 出单：{args.content}"
 
 
 def _read_tool() -> Tool:
@@ -56,12 +56,12 @@ def _read_tool() -> Tool:
     )
 
 
-def _write_tool(name: str = "create_task", **kwargs: Any) -> Tool:
+def _write_tool(name: str = "create_order", **kwargs: Any) -> Tool:
     return Tool(
         name=name,
         description="创建跟进任务",
-        args_schema=TaskArgs,
-        handler=_create_task,
+        args_schema=OrderArgs,
+        handler=_create_order,
         is_write=True,
         **kwargs,
     )
@@ -84,7 +84,7 @@ def test_write_tool_with_idempotency_is_accepted() -> None:
     tool = register(_write_tool(idempotent=True))
 
     assert tool.is_write is True
-    assert requires_confirmation("create_task") is True
+    assert requires_confirmation("create_order") is True
     assert non_idempotent_writes() == ()
 
 
@@ -93,7 +93,7 @@ def test_write_tool_without_idempotency_is_rejected() -> None:
         register(_write_tool())
 
     error = exc_info.value
-    assert error.details["tool"] == "create_task"
+    assert error.details["tool"] == "create_order"
     assert "idempotent" in str(error)
 
 
@@ -189,4 +189,4 @@ def test_list_tools_is_insertion_ordered() -> None:
     register(_read_tool())
     register(_write_tool(idempotent=True))
 
-    assert [tool.name for tool in list_tools()] == ["customer_profile", "create_task"]
+    assert [tool.name for tool in list_tools()] == ["customer_profile", "create_order"]

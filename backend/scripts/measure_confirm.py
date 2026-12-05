@@ -38,7 +38,7 @@ async def main() -> None:
         deps = GraphDeps(
             lookup_customer=lookup_customer,
             retrieve_knowledge=retrieve_knowledge,
-            commit_task=make_committer(store),
+            commit_order=make_committer(store),
         )
         graph = build_graph(deps, checkpointer=InMemorySaver())
 

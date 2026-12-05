@@ -117,8 +117,8 @@ def _write_pack(
 def test_pack_ships_intent_table() -> None:
     pack = load_domain("insurance")
 
-    assert list(pack.intents) == ["delete_task", "create_task", "ask_customer", "ask_knowledge"]
-    assert "建个待办" in pack.intents["create_task"]
+    assert list(pack.intents) == ["delete_task", "create_order", "ask_customer", "ask_knowledge"]
+    assert "出单" in pack.intents["create_order"]
     assert "保单" in pack.intents["ask_customer"]
     assert "理赔" in pack.intents["ask_knowledge"]
 
@@ -135,7 +135,7 @@ def test_unknown_intent_key_fails_at_load(tmp_path: Path) -> None:
         "ask_customer",
         "ask_knowledge",
         "chitchat",
-        "create_task",
+        "create_order",
         "delete_task",
     ]
 
@@ -164,17 +164,17 @@ def test_default_table_still_used_when_no_pack_given() -> None:
 
 
 def test_cooccurrence_keyword_survives_word_in_between() -> None:
-    """「建个续保提醒」中间插了两个字：整串匹配会漏，共现写法要接住。"""
+    """「建个续保保单」中间插了两个字：整串匹配会漏，共现写法要接住。"""
 
     pack = load_domain("insurance")
 
-    assert classify_intent("给他建个续保提醒，下周三", pack.intents) is Intent.CREATE_TASK
-    # 反向不能误抓：这句只有「提醒」没有「建」，是读问题而不是写指令
-    assert classify_intent("张伟的续保提醒在哪", pack.intents) is not Intent.CREATE_TASK
+    assert classify_intent("给他建个续保保单，下周三", pack.intents) is Intent.CREATE_ORDER
+    # 反向不能误抓：这句只有「保单」没有「建」，是读问题而不是写指令
+    assert classify_intent("张伟的续保保单在哪", pack.intents) is not Intent.CREATE_ORDER
 
 
 def test_cooccurrence_keyword_with_empty_part_fails_at_load(tmp_path: Path) -> None:
-    _write_pack(tmp_path, "intents:\n  create_task:\n    - 建+\n")
+    _write_pack(tmp_path, "intents:\n  create_order:\n    - 建+\n")
 
     with pytest.raises(ValidationError) as exc_info:
         load_domain("motor", root=tmp_path)

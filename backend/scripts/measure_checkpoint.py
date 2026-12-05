@@ -17,7 +17,7 @@ from app.agent.graph import GraphDeps, build_graph, resume, thread_config
 from app.agent.persistence import ThreadIndex, open_checkpointer
 
 DSN = os.getenv("AGENT_CHECKPOINT_DSN", "postgresql://postgres:postgres@localhost:5482/postgres")
-CREATE_TASK = "帮张伟建个待办，3 天后提醒我打电话确认续保"
+CREATE_ORDER = "帮张伟建个待办，3 天后提醒我打电话确认续保"
 QUERY = "帮我看看张伟现在什么阶段，犹豫期怎么算"
 
 
@@ -28,11 +28,11 @@ class Deps:
     async def retrieve_knowledge(self, query: str) -> str:
         return "犹豫期内退保按现金价值计算，需在 15 天内提出"
 
-    async def commit_task(self, payload: Mapping[str, str]) -> str:
+    async def commit_order(self, payload: Mapping[str, str]) -> str:
         return "task-1"
 
     def build(self) -> GraphDeps:
-        return GraphDeps(self.lookup_customer, self.retrieve_knowledge, self.commit_task)
+        return GraphDeps(self.lookup_customer, self.retrieve_knowledge, self.commit_order)
 
 
 async def _count(conn: AsyncConnection, table: str, thread_id: str) -> int:
@@ -48,7 +48,7 @@ async def main() -> None:
     # A. 内存版：pause + resume 的基线
     mem = build_graph(deps, checkpointer=InMemorySaver())
     t0 = time.perf_counter()
-    await mem.ainvoke({"task": CREATE_TASK, "customer_name": "张伟"}, thread_config("m-1"))
+    await mem.ainvoke({"task": CREATE_ORDER, "customer_name": "张伟"}, thread_config("m-1"))
     await mem.ainvoke(resume(True), thread_config("m-1"))
     mem_ms = (time.perf_counter() - t0) * 1000
 
@@ -60,7 +60,7 @@ async def main() -> None:
     await index.ensure_schema()
 
     tid = "m-2.2-pg"
-    await graph.ainvoke({"task": CREATE_TASK, "customer_name": "张伟"}, thread_config(tid))
+    await graph.ainvoke({"task": CREATE_ORDER, "customer_name": "张伟"}, thread_config(tid))
     counts = {
         "checkpoints": await _count(conn, "checkpoints", tid),
         "checkpoint_blobs": await _count(conn, "checkpoint_blobs", tid),

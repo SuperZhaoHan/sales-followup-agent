@@ -1,21 +1,22 @@
-# 写链路用例：一句话 → 停在确认框 → 确认 → 落库。
-# `cleanup` 决定跑完怎么收尾：create 类跑完撤掉自己建的待办，delete 类跑前先塞一条。
+# 写链路用例：一句话 → 停在确认框 → 确认 → 落库（落的是 assets，也就是保单）。
+# `cleanup` 决定跑完怎么收尾：出单类跑完把评测生成的保单物理删掉，撤销类跑前先塞一条待办。
+# 注意：出单草稿的产品与保费来自客户已有保单（propose_order），所以用例里的客户必须名下有保单。
 cases:
-  - q: 给张伟建个续保提醒，下周三
-    intent: create_task
-    tool: create_task
-  - q: 帮我记一下，周五提醒张伟补交健康告知
-    intent: create_task
-    tool: create_task
-  - q: 给李娜建个明天回访的任务，她问过保费
-    intent: create_task
-    tool: create_task
-  - q: 陈建国的保单下个月到期，提前建个跟进提醒
-    intent: create_task
-    tool: create_task
-  - q: 提醒我下个月 5 号联系王芳续保
-    intent: create_task
-    tool: create_task
+  - q: 给张伟出一单续保
+    intent: create_order
+    tool: create_order
+  - q: 张伟那份保单到期了，生成保单续上
+    intent: create_order
+    tool: create_order
+  - q: 给李娜开单续保，她那单下个月到期
+    intent: create_order
+    tool: create_order
+  - q: 陈建国的保单下个月到期，提前下单续保
+    intent: create_order
+    tool: create_order
+  - q: 给王芳加一份保单，按她原来的产品续
+    intent: create_order
+    tool: create_order
   - q: 把张伟的待办删了
     intent: delete_task
     tool: delete_task

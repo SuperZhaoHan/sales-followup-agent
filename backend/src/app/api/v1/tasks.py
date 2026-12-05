@@ -38,6 +38,8 @@ class ConfirmRequest(BaseModel):
 
 class ConfirmResponse(BaseModel):
     status: str
+    # 出单给保单号，撤销给待办号；前端照着显示，不用猜是哪一种
+    order_id: str | None = None
     task_id: str | None = None
 
 
@@ -132,14 +134,21 @@ async def confirm_task_endpoint(
             thread_id=payload.thread_id,
             role="system",
             content=(
-                f"已执行：{outcome.task_id}"
-                if outcome.status == "confirmed" and outcome.task_id
+                f"已执行：{outcome.order_id or outcome.task_id}"
+                if outcome.status == "confirmed" and (outcome.order_id or outcome.task_id)
                 else f"确认结果：{outcome.status}"
             ),
-            meta={"status": outcome.status, "task_id": outcome.task_id, "actor": actor.actor_id},
+            meta={
+                "status": outcome.status,
+                "order_id": outcome.order_id,
+                "task_id": outcome.task_id,
+                "actor": actor.actor_id,
+            },
             tenant_id=payload.tenant_id,
         )
     except Exception:  # noqa: BLE001 - 留痕失败不改变业务结论
         logger.exception("confirm_message_write_failed", thread_id=payload.thread_id)
 
-    return ConfirmResponse(status=outcome.status, task_id=outcome.task_id)
+    return ConfirmResponse(
+        status=outcome.status, order_id=outcome.order_id, task_id=outcome.task_id
+    )

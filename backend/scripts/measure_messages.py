@@ -16,7 +16,7 @@ QUESTION = "给张伟建个提醒，下周三续保"
 ANSWER = "确认创建任务「为张伟确认续保」？"
 META = {
     "status": "awaiting_confirm",
-    "intent": "create_task",
+    "intent": "create_order",
     "customer_name": "张伟",
     "model": "deepseek-chat",
     "provider": "deepseek",

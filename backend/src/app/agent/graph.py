@@ -8,7 +8,7 @@
 
     classify_intent → fetch_customer → retrieve_knowledge → draft_advice
                    ↘（闲聊/没给客户名）              ↓
-                                              await_confirm → commit_task
+                                              await_confirm → commit_order
 
 这一节只搭骨架：依赖全是注入的 callable，不调模型、不碰网络，
 所以「同输入两次节点序列一致」可以在毫秒级断言。
@@ -56,10 +56,16 @@ class GraphState(TypedDict, total=False):
     customer: str
     knowledge: str
     advice: str
-    task_title: str
+    order_title: str
+    # 出单草稿：由 propose_order 从客户已有保单推出来，确认前后是同一组参数
+    order_product: str
+    order_premium_cents: int
+    order_expires_at: str
+    order_status: str
+    order_basis: str
     target_task_id: str
     confirmed: bool
-    task_id: str
+    order_id: str
     # 读路径的产出：故意只放基本类型，dataclass 进 state 会在存档时炸
     answer: str
     retrieval_ran: bool
@@ -86,7 +92,9 @@ class GraphDeps:
 
     lookup_customer: Callable[[str], Awaitable[str]]
     retrieve_knowledge: Callable[[str], Awaitable[str]]
-    commit_task: Callable[[Mapping[str, str]], Awaitable[str]]
+    # 出单：先把草稿算出来给人看，确认后按同一组参数落库
+    commit_order: Callable[[Mapping[str, str]], Awaitable[str]]
+    propose_order: Callable[[str], Awaitable[Mapping[str, Any]]] | None = None
     # 走到删除路径时直接报 InternalError，而不是悄悄什么都不做。
     find_task: Callable[[str], Awaitable[str | None]] | None = None
     delete_task: Callable[[str], Awaitable[None]] | None = None
@@ -105,11 +113,11 @@ NODE_NAMES: tuple[str, ...] = (
     "answer",
     "draft_advice",
     "await_confirm",
-    "commit_task",
+    "commit_order",
 )
 
 # 只有这两个意图会改数据：判据是「有没有副作用」，不是「句子像不像问句」
-WRITE_INTENTS: tuple[str, ...] = (Intent.CREATE_TASK.value, Intent.DELETE_TASK.value)
+WRITE_INTENTS: tuple[str, ...] = (Intent.CREATE_ORDER.value, Intent.DELETE_TASK.value)
 
 # 节点之间传「这次请求是谁发的、叫哪条轨迹」，都走 configurable，不进 state。
 # 理由：它们是请求上下文，存档下来既没用又会让 checkpoint 变胖。
@@ -207,8 +215,9 @@ def _traced_node(
                         thread_id=thread_id,
                         node=name,
                         tool=tool_name,
-                        # 只有真正落库/删库的步骤才有待办号：起草轮还没这个号
-                        task_id=merged.get("task_id"),
+                        # 只有真正落库/删库的步骤才有单据号：起草轮还没有。
+                        # 出单是 po-、撤销是 tk-，两者都进这一列（列名沿用历史）。
+                        task_id=merged.get("order_id") or merged.get("target_task_id"),
                         tokens=max(after_tokens - before_tokens, 0),
                         cost_usd=max(after_cost - before_cost, 0.0),
                         duration_ms=(time.perf_counter() - started) * 1000,
@@ -342,29 +351,48 @@ def build_graph(
         }
 
     async def draft_advice_node(state: GraphState) -> dict[str, Any]:
-        # 2.1 的草稿是模板拼的，故意的：先证明「图能跑通」，2.3 再接模型。
+        # 草稿仍是模板拼的：产品与保费由 ``propose_order`` 从客户已有保单推出来，
+        # 不让模型自由发挥——出单是写操作，参数必须可复现，否则同一次确认两次得到两张不一样的单。
         name = state.get("customer_name") or "该客户"
-        if state["intent"] == Intent.CREATE_TASK.value:
-            title = f"为{name}确认续保"
+        draft: dict[str, Any] = {}
+        if state["intent"] == Intent.CREATE_ORDER.value:
+            if deps.propose_order is None:
+                raise InternalError("出单能力未装配（缺少 propose_order 依赖）")
+            proposal = await deps.propose_order(name)
+            product = str(proposal.get("product", ""))
+            premium = int(proposal.get("premium_cents", 0))
+            expires = str(proposal.get("expires_at", ""))
+            title = f"{product}｜保费 {premium / 100:.2f} 元｜到期 {expires or '待定'}（{name}）"
+            draft = {
+                "order_product": product,
+                "order_premium_cents": premium,
+                "order_expires_at": expires,
+                "order_status": str(proposal.get("status", "待生效")),
+                "order_basis": str(proposal.get("basis", "")),
+            }
         elif state["intent"] == Intent.DELETE_TASK.value:
             title = f"撤销{name}的待办 {state.get('target_task_id', '')}"
         else:
             title = f"整理{name}的答复"
         lines = [f"跟进建议（{name}）：", f"- 下一步：{title}"]
+        if draft.get("order_basis"):
+            lines.append(f"- 出单依据：{draft['order_basis']}")
         if state.get("customer"):
             lines.append(f"- 客户现状：{state['customer']}")
         if state.get("knowledge"):
             lines.append(f"- 政策依据：{state['knowledge']}")
         return {
             "advice": "\n".join(lines),
-            "task_title": title,
+            "order_title": title,
+            **draft,
             "trace": ["draft_advice"],
         }
 
     async def await_confirm_node(state: GraphState) -> dict[str, Any]:
-        action = "撤销任务" if state["intent"] == Intent.DELETE_TASK.value else "创建任务"
+        # 文案按「人要做的那件事」写：出单说保单，撤销说待办，不用一个笼统的「确认操作」
+        action = "撤销待办" if state["intent"] == Intent.DELETE_TASK.value else "生成保单"
         decision = interrupt(
-            {"question": f"确认{action}「{state['task_title']}」？", "advice": state["advice"]}
+            {"question": f"确认{action}「{state['order_title']}」？", "advice": state["advice"]}
         )
         return {
             "confirmed": bool(decision),
@@ -372,10 +400,10 @@ def build_graph(
             "trace": ["await_confirm"],
         }
 
-    async def commit_task_node(state: GraphState, config: RunnableConfig) -> dict[str, Any]:
+    async def commit_order_node(state: GraphState, config: RunnableConfig) -> dict[str, Any]:
         # 「落实决定」：confirmed 才写，拒绝也走这个节点，好处是「终态只有一处写」。
         if not state.get("confirmed", False):
-            return {"stage": TaskStage.ABORTED.value, "trace": ["commit_task"]}
+            return {"stage": TaskStage.ABORTED.value, "trace": ["commit_order"]}
         thread_id = str((config.get("configurable") or {}).get("thread_id", ""))
         if state["intent"] == Intent.DELETE_TASK.value:
             if deps.delete_task is None:
@@ -383,19 +411,20 @@ def build_graph(
             deleted = state["target_task_id"]
             await deps.delete_task(deleted)
             return {
-                "task_id": deleted,
                 "stage": TaskStage.COMMITTED.value,
-                "trace": ["commit_task"],
+                "trace": ["commit_order"],
             }
-        task_id = await deps.commit_task(
+        order_id = await deps.commit_order(
             {
                 "thread_id": thread_id,
                 "customer_name": state.get("customer_name", ""),
-                "title": state["task_title"],
-                "advice": state["advice"],
+                "product": state.get("order_product", ""),
+                "premium_cents": str(state.get("order_premium_cents", 0)),
+                "expires_at": state.get("order_expires_at", ""),
+                "status": state.get("order_status", "待生效"),
             }
         )
-        return {"task_id": task_id, "stage": TaskStage.COMMITTED.value, "trace": ["commit_task"]}
+        return {"order_id": order_id, "stage": TaskStage.COMMITTED.value, "trace": ["commit_order"]}
 
     def route_after_classify(state: GraphState) -> str:
         # 返回的是「边上的标签」，不是节点名；映射表在 add_conditional_edges 里。
@@ -439,10 +468,10 @@ def build_graph(
     add("draft_advice", draft_advice_node)
     add("await_confirm", await_confirm_node)
     add(
-        "commit_task",
-        commit_task_node,
+        "commit_order",
+        commit_order_node,
         lambda state: (
-            "delete_task" if state["intent"] == Intent.DELETE_TASK.value else "create_task"
+            "delete_task" if state["intent"] == Intent.DELETE_TASK.value else "create_order"
         ),
     )
 
@@ -467,8 +496,8 @@ def build_graph(
     builder.add_conditional_edges(
         "draft_advice", route_after_draft, {"confirm": "await_confirm", "done": END}
     )
-    builder.add_edge("await_confirm", "commit_task")
-    builder.add_edge("commit_task", END)
+    builder.add_edge("await_confirm", "commit_order")
+    builder.add_edge("commit_order", END)
 
     return builder.compile(checkpointer=checkpointer)
 

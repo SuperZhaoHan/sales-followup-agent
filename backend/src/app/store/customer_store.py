@@ -48,8 +48,12 @@ CREATE TABLE IF NOT EXISTS assets (
     product TEXT NOT NULL,
     status TEXT NOT NULL,
     expires_at TEXT,
-    premium_cents INTEGER NOT NULL DEFAULT 0
+    premium_cents INTEGER NOT NULL DEFAULT 0,
+    dedupe_key TEXT
 );
+-- uq_assets_dedupe 不放这里：SCHEMA 是一整串先执行的，老库的 assets 还没有
+-- dedupe_key 列，索引会比 ADD COLUMN 先跑、直接报 column does not exist。
+-- 索引统一在 _COLUMN_PATCHES 里建（先 ALTER 补列，再建索引）。
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     customer_name TEXT NOT NULL,
@@ -147,6 +151,16 @@ _INSERT_TASK_IGNORE = (
     "VALUES (?, ?, ?, ?, 'open', ?, ?) ON CONFLICT DO NOTHING"
 )
 
+# 出单：assets 既是「已成交保单」也是「这次出单的结果」，所以新单直接落这张表。
+# 幂等靠 dedupe_key 上的唯一索引，重放撞键就什么都不写，返回同一行。
+_DELETE_ASSET = "DELETE FROM assets WHERE id = ?"
+
+_INSERT_ASSET_IGNORE = (
+    "INSERT INTO assets "
+    "(id, contact_id, product, status, expires_at, premium_cents, dedupe_key) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING"
+)
+
 _INSERT_DECISION_IGNORE = (
     "INSERT INTO actions "
     "(id, thread_id, kind, status, detail, idem_key, result, created_at) "
@@ -159,6 +173,10 @@ _COLUMN_PATCHES = (
     "ALTER TABLE actions ADD COLUMN IF NOT EXISTS result TEXT",
     "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_at TEXT",
     "ALTER TABLE runs ADD COLUMN IF NOT EXISTS task_id TEXT",
+    # 出单幂等键：老库靠这三条补上，不重建表
+    "ALTER TABLE assets ADD COLUMN IF NOT EXISTS dedupe_key TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_assets_dedupe ON assets(dedupe_key) "
+    "WHERE dedupe_key IS NOT NULL",
 )
 
 SEQ_RETRIES = 5
@@ -250,6 +268,8 @@ class Asset:
     status: str
     expires_at: str
     premium_cents: int
+    # 只有「出单」写进来的新单才有幂等键；种子里的存量保单为 None
+    dedupe_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,6 +413,72 @@ class CustomerStore:
         """更新资产状态（待续保 / 已续保 / 已失效…）。取值由业务方保证，这一层不校验枚举。"""
         self._update("assets", "status", status, asset_id)
 
+    def add_asset(
+        self,
+        *,
+        customer_name: str,
+        product: str,
+        status: str,
+        premium_cents: int,
+        expires_at: str | None,
+        dedupe_key: str,
+    ) -> Asset:
+        """出单：把这次确认过的保单写进 ``assets``，同一个 ``dedupe_key`` 只落一行。
+
+        三层保证与 ``add_task`` 同构：id 由 key 派生（``po-`` + sha256 前 12 位）、
+        插入撞唯一键就忽略、``dedupe_key`` 上还有部分唯一索引。
+        少任何一层，并发重放都会出两张保单——那比多一条待办严重得多。
+
+        为什么按客户名而不是 contact_id：调用方（模型 / 图）手上只有名字，
+        在这里解析一次，避免每个调用点各写一遍「查人 + 报错」。
+        """
+
+        if not dedupe_key.strip():
+            raise ValidationError("dedupe_key 不能为空", details={"field": "dedupe_key"})
+        if not customer_name.strip() or not product.strip():
+            raise ValidationError(
+                "客户名与产品名都不能为空",
+                details={"field": "customer_name/product"},
+            )
+        if premium_cents < 0:
+            raise ValidationError("保费不能为负", details={"field": "premium_cents"})
+        contact = self.find_contact(customer_name)
+        if contact is None:
+            raise ValidationError(
+                f"客户不存在，不能出单：{customer_name}",
+                details={"field": "customer_name", "code": "NO_SUCH_CUSTOMER"},
+            )
+        asset_id = "po-" + hashlib.sha256(dedupe_key.encode("utf-8")).hexdigest()[:12]
+        self._execute(
+            _INSERT_ASSET_IGNORE,
+            (
+                asset_id,
+                contact.id,
+                product,
+                status,
+                expires_at,
+                premium_cents,
+                dedupe_key,
+            ),
+        )
+        asset = self.get_asset(asset_id)
+        if asset is None:
+            raise ValidationError("出单后查不到保单", details={"asset_id": asset_id})
+        return asset
+
+    def drop_asset(self, asset_id: str) -> None:
+        """物理删一行保单。**只给测试与评测收尾用**，业务代码不该调。
+
+        为什么业务侧不提供删除：保单是财务凭证，正常流程只能「作废」（改状态），
+        不能消失；这里存在只是为了跑完评测把数据清干净。
+        """
+
+        self._execute(_DELETE_ASSET, (asset_id,))
+
+    def get_asset(self, asset_id: str) -> Asset | None:
+        row = self._execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        return _to_asset(row) if row is not None else None
+
     def _update(self, table: str, column: str, value: str, row_id: str) -> None:
         query = _UPDATES.get((table, column))
         if query is None:
@@ -526,6 +612,12 @@ class CustomerStore:
                 (customer_name,),
             ).fetchall()
         return tuple(_to_task(row) for row in rows)
+
+    def count_assets(self) -> int:
+        """保单总行数：用例拿它验「确认后正好多一张」，比按客户名点算更省事。"""
+
+        row = self._execute("SELECT count(*) AS count FROM assets").fetchone()
+        return int(row["count"]) if row else 0
 
     def count_tasks(self, *, include_deleted: bool = False) -> int:
         if include_deleted:
@@ -887,6 +979,7 @@ def _to_asset(row: Mapping[str, Any]) -> Asset:
         status=str(row["status"]),
         expires_at=str(row["expires_at"] or ""),
         premium_cents=int(row["premium_cents"]),
+        dedupe_key=str(row["dedupe_key"]) if row.get("dedupe_key") else None,
     )
 
 

@@ -3,11 +3,16 @@
 这组用例守的是「入口不分家」：前端只调 ``/v1/chat``，
 拿到 ``thread_id`` + ``confirm_question`` 再回 ``/v1/tasks/confirm``，
 中间没有第二条发起路由。
+
+「落库」现在是往 ``assets`` 里加一张保单，返回的号是 ``po-`` 开头；
+撤销待办仍走 ``tasks``，返回 ``tk-``。
 """
 
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
+
+from app.store.customer_store import CustomerStore
 
 OPERATOR = {"X-Actor-Id": "u-001", "X-Actor-Role": "operator"}
 
@@ -22,7 +27,7 @@ def _ask(client: TestClient, text: str, thread_id: str | None = None) -> dict:
 
 
 def test_write_intent_goes_to_graph_and_asks_for_confirm(client: TestClient) -> None:
-    data = _ask(client, "给张伟建个提醒，下周三续保")
+    data = _ask(client, "帮张伟出一单续保")
 
     assert data["status"] == "awaiting_confirm"
     assert data["confirm_question"], "停机必须把确认框原样交回去"
@@ -31,8 +36,8 @@ def test_write_intent_goes_to_graph_and_asks_for_confirm(client: TestClient) -> 
     assert data["thread_id"]
 
 
-def test_confirm_with_same_thread_id_writes_the_task(client: TestClient) -> None:
-    data = _ask(client, "给张伟建个提醒，下周三续保")
+def test_confirm_with_same_thread_id_writes_the_asset(client: TestClient) -> None:
+    data = _ask(client, "帮张伟出一单续保")
 
     confirmed = client.post(
         "/v1/tasks/confirm",
@@ -44,7 +49,8 @@ def test_confirm_with_same_thread_id_writes_the_task(client: TestClient) -> None
     # 确认端点返回的是裸 ConfirmResponse，不带 data 信封：它不产内容，只报结果
     body = confirmed.json()
     assert body["status"] == "confirmed"
-    assert body["task_id"].startswith("tk-")
+    assert body["order_id"].startswith("po-")
+    assert body["task_id"] is None
 
 
 def test_read_question_answers_without_confirm(client: TestClient) -> None:
@@ -58,19 +64,30 @@ def test_read_question_answers_without_confirm(client: TestClient) -> None:
     assert data["retrieved"] is not None, "知识类必须真的检索过"
 
 
-def test_delete_after_create_goes_through_same_entry(client: TestClient) -> None:
-    """同一条链走两次：建完紧接着删，删也必须先停在确认框上，不能直接删。"""
+def test_delete_after_order_goes_through_same_entry(
+    client: TestClient, store: CustomerStore
+) -> None:
+    """同一条链走两次：出完单再撤待办，撤也必须先停在确认框上，不能直接删。
 
-    created = _ask(client, "给张伟建个提醒，下周三续保")
+    出单写的是 ``assets``，撤销撤的是 ``tasks``——两个不同的表，
+    所以这里先自己灌一条待办，再验证撤销路径仍从同一个入口进来。
+    """
+
+    created = _ask(client, "帮张伟出一单续保")
     client.post(
         "/v1/tasks/confirm",
         json={"thread_id": created["thread_id"], "approved": True},
         headers=OPERATOR,
     )
+    store.add_task(
+        customer_name="张伟",
+        title="续保回访",
+        dedupe_key="chat-write-delete-1",
+    )
 
     deletion = _ask(client, "把张伟那条待办删了")
     assert deletion["status"] == "awaiting_confirm", "删除必须走确认，不能一句话就删"
-    assert "撤销任务" in deletion["confirm_question"]
+    assert "撤销待办" in deletion["confirm_question"]
 
     confirmed = client.post(
         "/v1/tasks/confirm",
@@ -86,7 +103,7 @@ def test_stream_entry_also_routes_write_to_graph(client: TestClient) -> None:
 
     response = client.post(
         "/v1/chat/stream",
-        json={"messages": [{"role": "user", "content": "给张伟建个提醒，下周三续保"}]},
+        json={"messages": [{"role": "user", "content": "帮张伟出一单续保"}]},
     )
 
     assert response.status_code == 200

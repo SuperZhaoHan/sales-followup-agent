@@ -24,7 +24,7 @@ from app.agent.runtime import AgentRuntime
 
 TASK = "给张伟建个提醒，下周三续保"
 CUSTOMER = "张伟"
-INTENTS = {"create_task": ("建个提醒", "提醒我"), "delete_task": ("删了",)}
+INTENTS = {"create_order": ("建个提醒", "提醒我"), "delete_task": ("删了",)}
 ROUNDS = 20
 
 
@@ -38,7 +38,7 @@ class Deps:
     async def retrieve_knowledge(self, query: str) -> str:
         return "续保核保期 15 天，到期前 30 天可发起"
 
-    async def commit_task(self, payload: Mapping[str, str]) -> str:
+    async def commit_order(self, payload: Mapping[str, str]) -> str:
         self.commits.append(dict(payload))
         return f"tk-{len(self.commits)}"
 
@@ -46,7 +46,7 @@ class Deps:
         return GraphDeps(
             lookup_customer=self.lookup_customer,
             retrieve_knowledge=self.retrieve_knowledge,
-            commit_task=self.commit_task,
+            commit_order=self.commit_order,
             intents=INTENTS,
         )
 
@@ -94,7 +94,7 @@ async def main() -> None:
     print(f"重放后写库行数    {writes_after_replay} 行（重放 status={replay.status}）")
     print(
         "节点序列          classify_intent → fetch_customer → retrieve_knowledge"
-        " → draft_advice → await_confirm（停）→ commit_task"
+        " → draft_advice → await_confirm（停）→ commit_order"
     )
 
 

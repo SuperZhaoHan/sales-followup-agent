@@ -68,5 +68,5 @@ def test_all_domain_tools_registered(retriever: Retriever, seeded_store: Custome
 
     store = seeded_store
     names = register_domain_tools(pack, store, retriever)
-    assert names == ("customer_profile", "knowledge_search", "create_task", "delete_task")
+    assert names == ("customer_profile", "knowledge_search", "create_order", "delete_task")
     assert len(list_tools()) == 4

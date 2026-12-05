@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -28,7 +28,8 @@ from app.agent.memory import (
     render_memory_block,
 )
 from app.agent.persistence import ThreadIndex, last_node_from_state, open_checkpointer
-from app.agent.tasks import make_committer
+from app.agent.tasks import make_order_committer
+from app.core.errors import BusinessRuleError
 from app.llm.base import LLMMessage, LLMRequest
 from app.llm.gateway import LLMGateway
 from app.retrieval.retriever import Retriever
@@ -57,6 +58,8 @@ class StartOutcome:
     trace_id: str = ""
     question: str | None = None
     advice: str | None = None
+    # 出单成功给保单号（po-），撤销成功给待办号（tk-）；两者互斥
+    order_id: str | None = None
     task_id: str | None = None
     stage: str | None = None
     intent: str | None = None
@@ -142,13 +145,14 @@ class AgentRuntime:
             thread_id,
             customer_name=customer_name or str(values.get("customer_name", "")),
             status=str(values.get("stage") or "completed"),
-            last_node=last_node_from_state(values) or "commit_task",
+            last_node=last_node_from_state(values) or "commit_order",
         )
         return StartOutcome(
             status="completed",
             thread_id=thread_id,
             trace_id=trace_id,
-            task_id=values.get("task_id"),
+            order_id=values.get("order_id"),
+            task_id=values.get("target_task_id") if values.get("order_id") is None else None,
             stage=values.get("stage"),
             intent=values.get("intent"),
         )
@@ -237,7 +241,7 @@ class AgentRuntime:
                 thread_id,
                 customer_name=await self._customer_of(thread_id),
                 status=outcome.status,
-                last_node="commit_task" if outcome.status == "confirmed" else "await_confirm",
+                last_node="commit_order" if outcome.status == "confirmed" else "await_confirm",
                 ttl_seconds=None,
             )
         return outcome
@@ -316,11 +320,21 @@ class AgentRuntime:
             self._closer = None
 
 
-def _customer_text(contact: Any, assets: Any = ()) -> str:
-    """查档输出：联系人 + 持有资产。到期日在这里，不在知识库——少了这段，问「保单到期」只能拒答。"""
+def _customer_text(contact: Any, assets: Any = (), tasks: Any = ()) -> str:
+    """查档输出：联系人 + 待办 + 持有资产。
+
+    三段都是销售打开客户先看的：今天要做什么（待办）、手上有什么（保单）、人是谁。
+    到期日在这里、不在知识库——少了这段，问「保单到期」只能拒答。
+    """
 
     last = contact.last_interaction_at or "无记录"
     lines = [f"{contact.name}｜顾问 {contact.advisor}｜最近互动 {last}"]
+    if not tasks:
+        lines.append("待办：无")
+    else:
+        lines.append(f"待办 {len(tasks)} 条：")
+        for task in tasks:
+            lines.append(f"- {task.title}｜截止 {task.due_at or '未定'}｜{task.status}")
     for asset in assets:
         lines.append(
             f"- {asset.product}｜{asset.status}｜到期 {asset.expires_at}"
@@ -385,7 +399,8 @@ async def build_agent_runtime(
         if contact is None:
             return f"未查到客户：{name}"
         assets = await asyncio.to_thread(store.list_assets, contact.id)
-        return _customer_text(contact, assets)
+        tasks = await asyncio.to_thread(store.list_tasks, contact.name)
+        return _customer_text(contact, assets, tasks)
 
     async def retrieve_knowledge(query: str) -> str:
         hits = await asyncio.to_thread(retriever.search, query, top_k=3, min_score=min_score)
@@ -470,6 +485,42 @@ async def build_agent_runtime(
         if task is None:
             logger.info("agent_delete_skipped", task_id=task_id, reason="已删除或不存在")
 
+    async def propose_order(customer_name: str) -> Mapping[str, Any]:
+        """出单草稿：拿客户手上最快到期的那张保单，按同产品同保费续一年。
+
+        为什么不让模型编「产品/保费」：写操作要能复核，而且要能重放。
+        从库里已有的保单推，是唯一「同一句话说两次、算出同一张单」的做法；
+        真业务里这里会换成报价引擎，接口形状不用变。
+        """
+
+        contact = await asyncio.to_thread(store.find_contact, customer_name)
+        if contact is None:
+            raise BusinessRuleError(
+                "查不到客户，不能出单",
+                details={"customer_name": customer_name, "code": "NO_SUCH_CUSTOMER"},
+            )
+        assets = await asyncio.to_thread(store.list_assets, contact.id)
+        if not assets:
+            raise BusinessRuleError(
+                "该客户名下没有可续保的保单",
+                details={"customer_name": customer_name, "code": "NO_ASSET_TO_RENEW"},
+            )
+        # 优先续「待续保」的那张，其次按到期日最早；已失效的排在最后
+        source = sorted(
+            assets,
+            key=lambda item: (0 if item.status == "待续保" else 1, item.expires_at or "9999"),
+        )[0]
+        return {
+            "product": source.product,
+            "premium_cents": source.premium_cents,
+            "expires_at": _one_year_after(source.expires_at),
+            "status": "待生效",
+            "basis": (
+                f"续保 {source.id}（{source.product}，原到期 {source.expires_at or '无记录'}）"
+            ),
+            "source_asset_id": source.id,
+        }
+
     async def budget_usage(trace_id: str) -> tuple[int, float]:
         """「本轨迹已走几步、已花多少」——预算刹车只认这两个已发生的事实。"""
 
@@ -479,7 +530,8 @@ async def build_agent_runtime(
     deps = GraphDeps(
         lookup_customer=lookup_customer,
         retrieve_knowledge=retrieve_knowledge,
-        commit_task=make_committer(store),
+        commit_order=make_order_committer(store),
+        propose_order=propose_order,
         find_task=find_task,
         delete_task=delete_task,
         answer_question=answer_question,
@@ -507,3 +559,18 @@ async def build_agent_runtime(
         index=index,
         _closer=closer,
     )
+
+
+def _one_year_after(iso_date: str) -> str:
+    """到期日 + 1 年；解析不了就按今天 + 365 天，绝不让出单因为脏数据卡住。"""
+
+    try:
+        base = datetime.fromisoformat(iso_date).date()
+    except (TypeError, ValueError):
+        base = datetime.now(UTC).date()
+        return (base + timedelta(days=365)).isoformat()
+    try:
+        return base.replace(year=base.year + 1).isoformat()
+    except ValueError:
+        # 2 月 29 日加一年落到非闰年：退一天，保日期合法
+        return (base + timedelta(days=365)).isoformat()

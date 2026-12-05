@@ -38,8 +38,8 @@ def graph(store: CustomerStore):
     async def retrieve_knowledge(_query: str) -> str:
         return "犹豫期 15 天内退保按现金价值计算"
 
-    async def commit_task(_payload: dict[str, str]) -> str:
-        raise AssertionError("删除路径不该调用创建任务")
+    async def commit_order(_payload: dict[str, str]) -> str:
+        raise AssertionError("删除路径不该调用出单")
 
     async def find_task(customer_name: str) -> str | None:
         task = store.find_open_task(customer_name)
@@ -51,7 +51,7 @@ def graph(store: CustomerStore):
     deps = GraphDeps(
         lookup_customer=lookup_customer,
         retrieve_knowledge=retrieve_knowledge,
-        commit_task=commit_task,
+        commit_order=commit_order,
         find_task=find_task,
         delete_task=delete_task,
     )
@@ -59,10 +59,10 @@ def graph(store: CustomerStore):
 
 
 def test_classify_routes_delete_before_create() -> None:
-    # 「不用提醒我了」里含「提醒我」：删除词必须排在创建词前面，否则会被当成"再建一个"
+    # 「不用提醒我了」里含「提醒我」：删除词必须排在写词前面，否则会被当成"再来一单"
     assert classify_intent("不用提醒我了") is Intent.DELETE_TASK
     assert classify_intent(DELETE_TEXT) is Intent.DELETE_TASK
-    assert classify_intent("帮我记一下") is Intent.CREATE_TASK
+    assert classify_intent("帮我出个单") is Intent.CREATE_ORDER
 
 
 def test_soft_delete_keeps_row(store: CustomerStore) -> None:

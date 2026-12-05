@@ -22,7 +22,7 @@ from app.main import create_app
 from app.store.customer_store import CustomerStore
 
 OPERATOR = {"X-Actor-Id": "u-001", "X-Actor-Role": "operator"}
-CREATE_TASK = "给张伟建个提醒，下周三续保"
+CREATE_ORDER = "帮张伟出一单续保"
 
 
 def _ask(client: TestClient, text: str) -> dict:
@@ -51,7 +51,7 @@ def test_pending_thread_is_visible_after_restart(
     """A 暂停后退出；B 起来还能列出这条，并且文案与暂停时一模一样。"""
 
     with TestClient(create_app(test_settings), raise_server_exceptions=False) as first:
-        started = _ask(first, CREATE_TASK)
+        started = _ask(first, CREATE_ORDER)
         assert started["status"] == "awaiting_confirm"
         thread_id = started["thread_id"]
         assert [item["thread_id"] for item in _pending(first)] == [thread_id]
@@ -71,6 +71,12 @@ def test_pending_thread_is_visible_after_restart(
     assert body["expires_in_seconds"] is not None
     assert body["expires_in_seconds"] > 0, "TTL 从暂停那一刻算，不是从这次查询算"
 
+    store = CustomerStore(store_dsn).open()
+    try:
+        before = store.count_assets()
+    finally:
+        store.close()
+
     confirmed = second_life.post(
         "/v1/tasks/confirm",
         json={"thread_id": thread_id, "approved": True},
@@ -79,11 +85,10 @@ def test_pending_thread_is_visible_after_restart(
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["status"] == "confirmed"
 
-    # 任务落在业务库里，且只有一行
+    # 保单落在业务库里，且正好多一张
     store = CustomerStore(store_dsn).open()
     try:
-        assert store.find_open_task("张伟") is not None
-        assert store.count_tasks() == 1
+        assert store.count_assets() == before + 1
     finally:
         store.close()
 
@@ -94,10 +99,10 @@ def test_pending_thread_is_visible_after_restart(
 def test_rejected_thread_leaves_the_pending_list(
     test_settings: AppConfig, second_life: TestClient
 ) -> None:
-    """拒绝也是一次确定的结局：线程退出待确认列表，任务一行都不写。"""
+    """拒绝也是一次确定的结局：线程退出待确认列表，保单一张都不写。"""
 
     with TestClient(create_app(test_settings), raise_server_exceptions=False) as first:
-        thread_id = _ask(first, CREATE_TASK)["thread_id"]
+        thread_id = _ask(first, CREATE_ORDER)["thread_id"]
 
     rejected = second_life.post(
         "/v1/tasks/confirm",

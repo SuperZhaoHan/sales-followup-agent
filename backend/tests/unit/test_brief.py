@@ -25,16 +25,17 @@ def store(seeded_store: CustomerStore) -> CustomerStore:
     return seeded_store
 
 
-def test_brief_splits_into_three_variables(store: CustomerStore) -> None:
+def test_brief_splits_into_four_variables(store: CustomerStore) -> None:
     brief = build_brief(store, "张伟")
     assert brief.found is True
-    # 三段分别对应模板里的 {profile} / {assets} / {history}
+    # 四段分别对应模板里的 {profile} / {assets} / {tasks} / {history}
     assert brief.profile.startswith("客户：张伟（c-1001）")
     assert "持有资产 2 条" in brief.assets
     assert "到期：2026-03-01" in brief.assets
     assert "状态：待续保" in brief.assets
     assert brief.history == "最近互动：2026-11-18"
-    assert set(brief.variables()) == {"profile", "assets", "history", "facts"}
+    assert set(brief.variables()) == {"profile", "assets", "tasks", "history", "facts"}
+    assert brief.tasks.startswith("待办任务")
     # 事实清单要带编号，模型才有东西可引用
     assert brief.variables()["facts"].startswith("F1=")
 
@@ -59,7 +60,13 @@ def test_customer_without_assets_has_only_one_fact(store: CustomerStore) -> None
 def test_unknown_customer_returns_empty_brief(store: CustomerStore) -> None:
     brief = build_brief(store, "张三")
     assert brief.found is False
-    assert brief.variables() == {"profile": "", "assets": "", "history": "", "facts": "无"}
+    assert brief.variables() == {
+        "profile": "",
+        "assets": "",
+        "tasks": "",
+        "history": "",
+        "facts": "无",
+    }
     assert brief.facts == ()
     assert "未找到客户：张三" in not_found_text("张三")
 

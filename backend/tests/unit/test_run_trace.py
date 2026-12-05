@@ -19,7 +19,7 @@ from app.agent.graph import GraphDeps, build_graph, new_trace_id, resume, thread
 from app.agent.knowledge_answer import KnowledgeAnswer
 from app.llm.base import LLMResponse, LLMUsage
 
-CREATE_TASK = "给张伟建个提醒，下周三续保"
+CREATE_ORDER = "帮张伟出一单续保"
 
 
 @pytest.fixture
@@ -41,8 +41,17 @@ class Deps:
             raise RuntimeError("检索服务不可用")
         return "[K1] 犹豫期内退保按现金价值计算"
 
-    async def commit_task(self, payload: Any) -> str:
-        return "tk-unit-1"
+    async def propose_order(self, customer_name: str) -> dict[str, Any]:
+        return {
+            "product": "平安福终身重疾险",
+            "premium_cents": 1280000,
+            "expires_at": "2027-03-01",
+            "status": "待生效",
+            "basis": "沿用待续保保单 a-2001，到期日 +1 年",
+        }
+
+    async def commit_order(self, payload: Any) -> str:
+        return "po-unit-1"
 
     async def answer_question(self, question: str, **kwargs: Any) -> KnowledgeAnswer:
         usage = LLMUsage(input_tokens=30, output_tokens=20, cost_usd=0.002)
@@ -77,7 +86,8 @@ def make_graph(*, fail_on_retrieve: bool = False, recorder: Any = None) -> Any:
         GraphDeps(
             lookup_customer=deps.lookup_customer,
             retrieve_knowledge=deps.retrieve_knowledge,
-            commit_task=deps.commit_task,
+            commit_order=deps.commit_order,
+            propose_order=deps.propose_order,
             answer_question=deps.answer_question,
         ),
         checkpointer=InMemorySaver(),
@@ -122,7 +132,7 @@ async def test_write_path_records_tool_names(rows: list[dict[str, Any]]) -> None
 
     graph = make_graph(recorder=collect(rows))
     await graph.ainvoke(
-        {"task": CREATE_TASK, "customer_name": "张伟"},
+        {"task": CREATE_ORDER, "customer_name": "张伟"},
         thread_config("t-trace-write", trace_id=new_trace_id()),
     )
 
@@ -140,14 +150,14 @@ async def test_commit_row_names_the_tool_it_actually_ran(rows: list[dict[str, An
     graph = make_graph(recorder=collect(rows))
     config = thread_config("t-trace-commit", trace_id=new_trace_id())
 
-    await graph.ainvoke({"task": CREATE_TASK, "customer_name": "张伟"}, config)
+    await graph.ainvoke({"task": CREATE_ORDER, "customer_name": "张伟"}, config)
     await graph.ainvoke(resume(True), config)
 
-    commit_rows = [row for row in rows if row["node"] == "commit_task"]
-    assert commit_rows and commit_rows[0]["tool"] == "create_task"
-    # 落库那一步才带待办号；前面的节点还没有号
-    assert commit_rows[0]["task_id"] == "tk-unit-1"
-    assert all(row["task_id"] is None for row in rows if row["node"] != "commit_task")
+    commit_rows = [row for row in rows if row["node"] == "commit_order"]
+    assert commit_rows and commit_rows[0]["tool"] == "create_order"
+    # 落库那一步才带保单号；前面的节点还没有号
+    assert commit_rows[0]["task_id"] == "po-unit-1"
+    assert all(row["task_id"] is None for row in rows if row["node"] != "commit_order")
     # 恢复会**重跑**被 interrupt 打断的那个节点：confirm 这条轨迹的头一行是
     # await_confirm 的第二次执行，所以写 5 行 + 确认 2 行 = 7 行，不是 6 行。
     assert [row["node"] for row in rows] == [
@@ -157,7 +167,7 @@ async def test_commit_row_names_the_tool_it_actually_ran(rows: list[dict[str, An
         "draft_advice",
         "await_confirm",
         "await_confirm",
-        "commit_task",
+        "commit_order",
     ]
 
 

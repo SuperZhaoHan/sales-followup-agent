@@ -55,6 +55,7 @@ def _replay(record: Mapping[str, str | None]) -> ConfirmOutcome:
             status="confirmed",
             http_status=HTTP_OK,
             code="CONFIRMED",
+            order_id=payload.get("order_id"),
             task_id=payload.get("task_id"),
         )
     return ConfirmOutcome(status="rejected", http_status=HTTP_OK, code="REJECTED")
@@ -73,6 +74,8 @@ class ConfirmOutcome:
     status: ConfirmStatus
     http_status: int
     code: str
+    # 出单成功给保单号（po-），撤销成功给待办号（tk-）
+    order_id: str | None = None
     task_id: str | None = None
     age_seconds: float | None = None
 
@@ -114,7 +117,7 @@ async def confirm_task(
     if recorded is not None:
         return _replay(recorded)
 
-    # 确认本身也是一次请求，值得有自己的轨迹号：否则 commit_task 那一步无处可查
+    # 确认本身也是一次请求，值得有自己的轨迹号：否则 commit_order 那一步无处可查
     config = thread_config(thread_id, trace_id=trace_id)
     snapshot = await graph.aget_state(config)
 
@@ -164,17 +167,20 @@ async def confirm_task(
 
     final = await graph.ainvoke(resume(approved), config)
     if final.get("stage") == "committed":
-        task_id = final.get("task_id")
+        # 出单落 order_id；撤销待办落 target_task_id。两个都记，重放时原样还回去。
+        order_id = final.get("order_id")
+        task_id = final.get("target_task_id")
         store.save_decision(
             thread_id=thread_id,
             idem_key=idem_key,
             status="confirmed",
-            result=json.dumps({"status": "confirmed", "task_id": task_id}),
+            result=json.dumps({"status": "confirmed", "order_id": order_id, "task_id": task_id}),
         )
         return ConfirmOutcome(
             status="confirmed",
             http_status=HTTP_OK,
             code="CONFIRMED",
+            order_id=order_id,
             task_id=task_id,
             age_seconds=age,
         )

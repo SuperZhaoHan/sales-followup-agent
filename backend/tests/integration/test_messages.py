@@ -41,7 +41,7 @@ def test_one_thread_links_read_then_write_then_confirm(app: FastAPI, client: Tes
     """同一个 thread_id：问 → 答 → 让它建任务 → 确认，五条消息要能串成一条线。"""
 
     _ask(client, "免赔额是什么意思", "t-msg-chain")
-    write = _ask(client, "给张伟建个提醒，下周三续保", "t-msg-chain")
+    write = _ask(client, "帮张伟出一单续保", "t-msg-chain")
     confirmed = client.post(
         "/v1/tasks/confirm",
         json={"thread_id": "t-msg-chain", "approved": True},
@@ -59,7 +59,7 @@ def test_one_thread_links_read_then_write_then_confirm(app: FastAPI, client: Tes
         "system",
     ]
     assert messages[3].content == write["confirm_question"]
-    assert messages[4].content.startswith("已执行：tk-")
+    assert messages[4].content.startswith("已执行：po-")
 
 
 def test_long_question_is_not_truncated(app: FastAPI, client: TestClient) -> None:
@@ -97,7 +97,7 @@ def test_stream_write_also_records(app: FastAPI, client: TestClient) -> None:
         "/v1/chat/stream",
         json={
             "thread_id": "t-msg-stream-write",
-            "messages": [{"role": "user", "content": "给张伟建个提醒，下周三续保"}],
+            "messages": [{"role": "user", "content": "帮张伟出一单续保"}],
         },
     )
 
@@ -131,7 +131,7 @@ def test_confirm_message_keeps_tenant(app: FastAPI, client: TestClient) -> None:
     created = client.post(
         "/v1/chat",
         json={
-            "messages": [{"role": "user", "content": "给张伟建个提醒，下周三续保"}],
+            "messages": [{"role": "user", "content": "帮张伟出一单续保"}],
             "thread_id": "t-msg-tenant",
             "tenant_id": "acme",
         },

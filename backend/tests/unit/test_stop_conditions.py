@@ -89,7 +89,7 @@ async def test_timeout_interrupts_a_running_loop() -> None:
 
 
 async def test_refused_when_no_tool_executor_is_registered() -> None:
-    planner = ScriptedPlanner([make_decision(action="create_task")])
+    planner = ScriptedPlanner([make_decision(action="create_order")])
 
     result = await run_agent("帮我建个待办", planner=planner, tools=None)
 

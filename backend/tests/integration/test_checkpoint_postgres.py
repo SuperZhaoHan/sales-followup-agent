@@ -16,7 +16,7 @@ from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.persistence import ThreadIndex, open_checkpointer, rebuild_threads
 from app.agent.state import TaskStage
 
-CREATE_TASK = "帮张伟建个待办，3 天后提醒我打电话确认续保"
+CREATE_ORDER = "帮张伟出一单续保"
 QUERY = "帮我看看张伟现在什么阶段，犹豫期怎么算"
 
 
@@ -32,9 +32,18 @@ class RecordingDeps:
     async def retrieve_knowledge(self, query: str) -> str:
         return "犹豫期内退保按现金价值计算，需在 15 天内提出"
 
-    async def commit_task(self, payload: Mapping[str, str]) -> str:
+    async def propose_order(self, customer_name: str) -> dict[str, object]:
+        return {
+            "product": "平安福终身重疾险",
+            "premium_cents": 1280000,
+            "expires_at": "2027-03-01",
+            "status": "待生效",
+            "basis": "沿用待续保保单 a-2001，到期日 +1 年",
+        }
+
+    async def commit_order(self, payload: Mapping[str, str]) -> str:
         self.commits.append(dict(payload))
-        return f"task-{len(self.commits)}"
+        return f"po-{len(self.commits)}"
 
     async def answer_question(
         self,
@@ -62,7 +71,8 @@ class RecordingDeps:
         return GraphDeps(
             lookup_customer=self.lookup_customer,
             retrieve_knowledge=self.retrieve_knowledge,
-            commit_task=self.commit_task,
+            commit_order=self.commit_order,
+            propose_order=self.propose_order,
             answer_question=self.answer_question,
         )
 
@@ -94,7 +104,7 @@ async def test_state_survives_restart(index: ThreadIndex, store_dsn: str) -> Non
     graph1 = build_graph(RecordingDeps().deps(), checkpointer=saver1)
 
     paused = await graph1.ainvoke(
-        {"task": CREATE_TASK, "customer_name": "张伟"}, thread_config(thread_id)
+        {"task": CREATE_ORDER, "customer_name": "张伟"}, thread_config(thread_id)
     )
     assert "__interrupt__" in paused
     await index.remember(
@@ -113,7 +123,7 @@ async def test_state_survives_restart(index: ThreadIndex, store_dsn: str) -> Non
     await pool2.close()
 
     assert final["stage"] == TaskStage.COMMITTED.value
-    assert final["task_id"] == "task-1"
+    assert final["order_id"] == "po-1"
     assert len(recorder.commits) == 1, "重启后恢复，写仍然只有一次"
     assert final["trace"] == [
         "classify_intent",
@@ -121,7 +131,7 @@ async def test_state_survives_restart(index: ThreadIndex, store_dsn: str) -> Non
         "retrieve_knowledge",
         "draft_advice",
         "await_confirm",
-        "commit_task",
+        "commit_order",
     ], "已完成的前四个节点没有重跑，轨迹是接上去的"
 
 
@@ -168,7 +178,7 @@ async def test_rebuild_restores_index_from_checkpoints(index: ThreadIndex, store
     done = "t-2.2-done"
     paused = "t-2.2-paused"
     await graph.ainvoke({"task": QUERY, "customer_name": "张伟"}, thread_config(done))
-    await graph.ainvoke({"task": CREATE_TASK, "customer_name": "张伟"}, thread_config(paused))
+    await graph.ainvoke({"task": CREATE_ORDER, "customer_name": "张伟"}, thread_config(paused))
 
     await index.clear_prefix("t-2.2")
     assert await index.count_prefix("t-2.2") == 0

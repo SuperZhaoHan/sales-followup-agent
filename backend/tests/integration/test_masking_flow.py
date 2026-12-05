@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 PHONE = "138 0013 8000"
 PHONE_LOOSE = re.compile(r"(?<!\d)1[3-9]\d[ -]?\d{4}[ -]?\d{4}(?!\d)")
-WRITE_TEXT = f"给张伟建个提醒，下周三续保，他的手机号 {PHONE}"
+WRITE_TEXT = f"帮张伟出一单续保，他的手机号 {PHONE}"
 OPERATOR = {"X-Actor-Id": "u-001", "X-Actor-Role": "operator"}
 
 

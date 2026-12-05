@@ -81,7 +81,7 @@ async def main() -> None:
         lookup_customer=lookup_customer,
         retrieve_knowledge=retrieve_knowledge,
         answer_question=answer_question,
-        commit_task=make_committer(store),
+        commit_order=make_committer(store),
         find_task=find_task,
         delete_task=delete_task,
     )

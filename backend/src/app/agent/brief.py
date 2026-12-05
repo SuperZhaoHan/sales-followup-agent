@@ -1,4 +1,4 @@
-"""把客户档案压成「模板变量」：三段文本 + 一份事实清单。
+"""把客户档案压成「模板变量」：四段文本（档案/保单/待办/互动）+ 一份事实清单。
 
 为什么单独一层：
 - ``customer_profile`` 是给模型看的**一段话**，这里要的是**三个变量**，形状不一样；
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from app.store.customer_store import Asset, Contact, CustomerStore
+from app.store.customer_store import Asset, Contact, CustomerStore, Task
 
 NOT_FOUND_TEXT = "未找到客户：{name}。请确认姓名与 CRM 登记一致（不做模糊匹配）。"
 
@@ -32,6 +32,7 @@ class Brief:
     found: bool
     profile: str
     assets: str
+    tasks: str
     history: str
     facts: tuple[str, ...]
 
@@ -44,6 +45,7 @@ class Brief:
         return {
             "profile": self.profile,
             "assets": self.assets,
+            "tasks": self.tasks,
             "history": self.history,
             "facts": self.fact_list(),
         }
@@ -69,7 +71,13 @@ def build_brief(
     contact = store.find_contact(customer_name)
     if contact is None:
         return Brief(
-            customer_name=customer_name, found=False, profile="", assets="", history="", facts=()
+            customer_name=customer_name,
+            found=False,
+            profile="",
+            assets="",
+            tasks="",
+            history="",
+            facts=(),
         )
     assets = store.list_assets(contact.id)
     shown, omitted = split_assets(assets, max_assets)
@@ -78,6 +86,7 @@ def build_brief(
         found=True,
         profile=_profile(contact),
         assets=_assets(shown, omitted),
+        tasks=_tasks(store.list_tasks(contact.name)),
         history=_history(contact),
         facts=_facts(contact, shown),
     )
@@ -104,6 +113,17 @@ def _priority(asset: Asset) -> tuple[int, str, str]:
 
 def _profile(contact: Contact) -> str:
     return f"客户：{contact.name}（{contact.id}）；负责顾问：{contact.advisor}"
+
+
+def _tasks(tasks: tuple[Task, ...]) -> str:
+    """待办任务一段。销售打开客户第一眼看的是「今天要跟谁、做什么」，不是资产明细。"""
+
+    if not tasks:
+        return "待办任务：无"
+    lines = [f"待办任务 {len(tasks)} 条："]
+    for index, task in enumerate(tasks, start=1):
+        lines.append(f"{index}. {task.title}｜截止：{task.due_at or '未定'}｜状态：{task.status}")
+    return "\n".join(lines)
 
 
 def _history(contact: Contact) -> str:

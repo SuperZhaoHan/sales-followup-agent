@@ -1,5 +1,7 @@
 """2.4 验收：超时默认拒绝（409 + 审计留痕），且库里仍为 0。
 
+写路径落的是 ``assets``（保单）：判「有没有副作用」看的是保单条数，不是待办条数。
+
 判定顺序是本节的考点：先判有没有待确认 → 再判超时 → 最后才恢复。
 把顺序倒过来（先恢复再判），「超时」就变成事后记录，副作用已经发生。
 """
@@ -13,27 +15,44 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.confirm import confirm_task
 from app.agent.graph import GraphDeps, build_graph, thread_config
-from app.agent.tasks import make_committer
+from app.agent.tasks import make_order_committer
 from app.store.customer_store import CustomerStore
 
-TASK = "帮张伟建个待办，3 天后提醒我打电话确认续保"
+TASK = "帮张伟出一单续保"
 TTL = 300
 
 
 @pytest.fixture
-def graph(store: CustomerStore):
+def graph(seeded_store: CustomerStore):
     async def lookup_customer(name: str) -> str:
-        return f"{name}，保单 2026-12-05 到期"
+        return f"{name}，保单 2026-03-01 到期"
 
     async def retrieve_knowledge(_query: str) -> str:
         return "犹豫期 15 天内退保按现金价值计算"
 
+    async def propose_order(_name: str) -> dict[str, object]:
+        # 出单草稿：真实实现从客户已有保单推，这里给一份固定草稿
+        return {
+            "product": "平安福终身重疾险",
+            "premium_cents": 1280000,
+            "expires_at": "2027-03-01",
+            "status": "待生效",
+            "basis": "续保 a-2001",
+        }
+
     deps = GraphDeps(
         lookup_customer=lookup_customer,
         retrieve_knowledge=retrieve_knowledge,
-        commit_task=make_committer(store),
+        commit_order=make_order_committer(seeded_store),
+        propose_order=propose_order,
     )
     return build_graph(deps, checkpointer=InMemorySaver())
+
+
+def asset_count(store: CustomerStore) -> int:
+    contact = store.find_contact("张伟")
+    assert contact is not None
+    return len(store.list_assets(contact.id))
 
 
 async def start(graph, thread_id: str) -> float:
@@ -50,7 +69,7 @@ async def test_confirm_within_ttl_writes_one_task(store: CustomerStore, graph) -
 
     assert outcome.status == "confirmed"
     assert outcome.http_status == 200
-    assert store.count_tasks() == 1
+    assert asset_count(store) == 3
     statuses = [row["status"] for row in store.list_actions("t-24-ok")]
     assert statuses == ["confirmed"]
 
@@ -65,7 +84,7 @@ async def test_expired_confirm_is_rejected_and_audited(store: CustomerStore, gra
     assert outcome.status == "expired"
     assert outcome.http_status == 409
     assert outcome.code == "CONFIRM_EXPIRED"
-    assert store.count_tasks() == 0, "超时后不许有副作用"
+    assert asset_count(store) == 2, "超时后不许有副作用"
     action = store.list_actions("t-24-late")[0]
     assert action["status"] == "expired"
     assert "age=" in str(action["detail"])
@@ -86,7 +105,7 @@ async def test_exactly_at_ttl_is_still_allowed(store: CustomerStore, graph) -> N
     )
 
     assert outcome.status == "confirmed"
-    assert store.count_tasks() == 1
+    assert asset_count(store) == 3
 
 
 async def test_reject_writes_nothing_and_audits(store: CustomerStore, graph) -> None:
@@ -98,7 +117,7 @@ async def test_reject_writes_nothing_and_audits(store: CustomerStore, graph) -> 
 
     assert outcome.status == "rejected"
     assert outcome.http_status == 200
-    assert store.count_tasks() == 0
+    assert asset_count(store) == 2
     assert store.list_actions("t-24-reject")[0]["status"] == "rejected"
 
 
@@ -112,7 +131,7 @@ async def test_unknown_thread_has_no_pending_confirm(store: CustomerStore, graph
 
 
 async def test_second_confirm_replays_first_result(store: CustomerStore, graph) -> None:
-    """2.5：同一确认重放，返回原任务号，不是 409、不是新任务。"""
+    """2.5：同一确认重放，返回原保单号，不是 409、不是新保单。"""
 
     requested = await start(graph, "t-24-twice")
     first = await confirm_task(graph, store, "t-24-twice", True, ttl_seconds=TTL, now=requested + 1)
@@ -122,9 +141,9 @@ async def test_second_confirm_replays_first_result(store: CustomerStore, graph) 
 
     assert first.status == "confirmed"
     assert second.status == "confirmed", "重放必须返回成功，而不是「没有待确认」"
-    assert second.task_id == first.task_id
+    assert second.order_id == first.order_id
     assert second.http_status == 200
-    assert store.count_tasks() == 1
+    assert asset_count(store) == 3
     assert len(store.list_actions("t-24-twice")) == 1, "重放不该多写一行审计"
 
 
@@ -136,12 +155,12 @@ async def test_replay_three_times_keeps_one_row(store: CustomerStore, graph) -> 
             await confirm_task(
                 graph, store, "t-25-replay", True, ttl_seconds=TTL, now=requested + 1
             )
-        ).task_id
+        ).order_id
         for _ in range(3)
     ]
 
     assert len(set(ids)) == 1
-    assert store.count_tasks() == 1
+    assert asset_count(store) == 3
     assert len(store.list_actions("t-25-replay")) == 1
 
 
@@ -159,7 +178,7 @@ async def test_expired_replay_returns_expired_not_missing(store: CustomerStore, 
     assert first.status == "expired"
     assert second.status == "expired"
     assert second.code == "CONFIRM_EXPIRED"
-    assert store.count_tasks() == 0
+    assert asset_count(store) == 2
 
 
 async def test_opposite_decision_is_a_different_request(store: CustomerStore, graph) -> None:
@@ -175,4 +194,4 @@ async def test_opposite_decision_is_a_different_request(store: CustomerStore, gr
 
     assert first.status == "confirmed"
     assert second.status == "missing"
-    assert store.count_tasks() == 1
+    assert asset_count(store) == 3

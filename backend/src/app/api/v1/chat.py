@@ -48,7 +48,7 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 # 有副作用的意图：不交给模型直答，转图（图里才有确认与写库）
-WRITE_INTENTS = (Intent.CREATE_TASK, Intent.DELETE_TASK)
+WRITE_INTENTS = (Intent.CREATE_ORDER, Intent.DELETE_TASK)
 
 
 def _resolve_template(payload: ChatRequest) -> PromptTemplate | None:

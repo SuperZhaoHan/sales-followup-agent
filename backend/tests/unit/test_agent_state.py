@@ -50,9 +50,9 @@ def test_enum_values_are_stable_contract() -> None:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("帮我建个待办，明天提醒我跟这个客户", Intent.CREATE_TASK),
-        ("给他建个续保提醒，下周三", Intent.CREATE_TASK),
-        ("张伟的续保提醒在哪", Intent.CHITCHAT),
+        ("帮我出个单，张伟的续保", Intent.CREATE_ORDER),
+        ("给他建个续保保单，下周三", Intent.CREATE_ORDER),
+        ("张伟的续保保单在哪", Intent.ASK_CUSTOMER),
         ("张总这张保单什么时候到期？", Intent.ASK_CUSTOMER),
         ("犹豫期退保的条款怎么算？", Intent.ASK_KNOWLEDGE),
         ("在吗", Intent.CHITCHAT),

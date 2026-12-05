@@ -16,7 +16,7 @@ from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.state import TaskStage
 
 TASK_QUERY = "帮我看看张伟现在什么阶段，续保的犹豫期怎么算"
-TASK_CREATE = "帮张伟建个待办，3 天后提醒我打电话确认续保"
+TASK_CREATE = "帮张伟出一单续保"
 
 
 class RecordingDeps:
@@ -36,9 +36,19 @@ class RecordingDeps:
         self.knowledge_calls.append(query)
         return "犹豫期内退保按现金价值计算，需在 15 天内提出"
 
-    async def commit_task(self, payload: Mapping[str, str]) -> str:
+    async def commit_order(self, payload: Mapping[str, str]) -> str:
         self.commits.append(dict(payload))
-        return f"task-{len(self.commits)}"
+        return f"po-{len(self.commits)}"
+
+    async def propose_order(self, name: str) -> Mapping[str, Any]:
+        # 出单草稿由运行时从客户已有保单推出来，这里给一份固定草稿
+        return {
+            "product": "平安福终身重疾险",
+            "premium_cents": 1280000,
+            "expires_at": "2027-03-01",
+            "status": "待生效",
+            "basis": "续保 a-2001",
+        }
 
     async def answer_question(
         self,
@@ -65,7 +75,8 @@ class RecordingDeps:
         return GraphDeps(
             lookup_customer=self.lookup_customer,
             retrieve_knowledge=self.retrieve_knowledge,
-            commit_task=self.commit_task,
+            commit_order=self.commit_order,
+            propose_order=self.propose_order,
             answer_question=self.answer_question,
         )
 
@@ -89,8 +100,8 @@ async def test_same_input_twice_same_node_sequence() -> None:
     assert b["trace"] == expected
 
 
-async def test_create_task_pauses_for_confirmation() -> None:
-    """建任务必须停在 await_confirm，且暂停时一次写都没发生。"""
+async def test_create_order_pauses_for_confirmation() -> None:
+    """出单必须停在 await_confirm，且暂停时一次写都没发生。"""
 
     recorder = RecordingDeps()
     graph = make_graph(recorder)
@@ -101,7 +112,7 @@ async def test_create_task_pauses_for_confirmation() -> None:
 
     assert "__interrupt__" in paused
     payload = paused["__interrupt__"][0].value
-    assert "确认创建任务" in payload["question"]
+    assert "确认生成保单" in payload["question"]
     assert recorder.commits == [], "确认之前不许写库"
     assert paused["stage"] == TaskStage.DRAFT.value, "暂停时节点尚未返回，阶段还是 draft"
 
@@ -117,9 +128,9 @@ async def test_resume_true_commits_once() -> None:
     final = await graph.ainvoke(resume(True), config)
 
     assert final["stage"] == TaskStage.COMMITTED.value
-    assert final["task_id"] == "task-1"
+    assert final["order_id"] == "po-1"
     assert len(recorder.commits) == 1
-    assert final["trace"][-2:] == ["await_confirm", "commit_task"]
+    assert final["trace"][-2:] == ["await_confirm", "commit_order"]
 
 
 async def test_resume_false_aborts_without_write() -> None:

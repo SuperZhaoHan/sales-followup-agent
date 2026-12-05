@@ -15,9 +15,9 @@ from app.agent.knowledge_answer import KnowledgeAnswer
 from app.agent.runtime import AgentRuntime
 from app.store.customer_store import CustomerStore
 
-TASK_CREATE = "给张伟建个提醒，下周三续保"
+TASK_CREATE = "帮张伟出一单续保"
 # 这份词表与 insurance pack 同义：单测不读 pack 文件，就不该依赖 pack 的现状
-INTENTS = {"create_task": ("建个提醒", "提醒我"), "delete_task": ("删了",)}
+INTENTS = {"create_order": ("出一单", "续保保单"), "delete_task": ("删了",)}
 TASK_CHITCHAT = "你好，今天天气不错"
 
 
@@ -51,15 +51,25 @@ class RecordingDeps:
             dropped_labels=(),
         )
 
-    async def commit_task(self, payload: Mapping[str, str]) -> str:
+    async def propose_order(self, customer_name: str) -> dict[str, object]:
+        return {
+            "product": "平安福终身重疾险",
+            "premium_cents": 1280000,
+            "expires_at": "2027-03-01",
+            "status": "待生效",
+            "basis": "沿用待续保保单 a-2001，到期日 +1 年",
+        }
+
+    async def commit_order(self, payload: Mapping[str, str]) -> str:
         self.commits.append(dict(payload))
-        return f"tk-{len(self.commits)}"
+        return f"po-{len(self.commits)}"
 
     def deps(self) -> GraphDeps:
         return GraphDeps(
             lookup_customer=self.lookup_customer,
             retrieve_knowledge=self.retrieve_knowledge,
-            commit_task=self.commit_task,
+            commit_order=self.commit_order,
+            propose_order=self.propose_order,
             answer_question=self.answer_question,
             intents=INTENTS,
         )
@@ -82,7 +92,7 @@ async def test_start_stops_at_confirm_without_writing(store: CustomerStore) -> N
 
     assert outcome.status == "awaiting_confirm"
     assert outcome.thread_id == "t-31a"
-    assert "确认创建任务" in (outcome.question or "")
+    assert "确认生成保单" in (outcome.question or "")
     assert "张伟" in (outcome.question or "")
     assert recorder.commits == [], "停下来的意思是：还没写库"
 
@@ -97,6 +107,7 @@ async def test_confirm_after_start_commits_once(store: CustomerStore) -> None:
     assert result.status == "confirmed"
     assert len(recorder.commits) == 1
     assert recorder.commits[0]["customer_name"] == "张伟"
+    assert result.order_id == "po-1"
 
 
 async def test_chitchat_start_completes_without_confirm(store: CustomerStore) -> None:

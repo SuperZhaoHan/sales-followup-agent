@@ -25,7 +25,7 @@ async def main() -> None:
     async def retrieve_knowledge(_q: str) -> str:
         return "犹豫期 15 天内退保按现金价值计算"
 
-    async def commit_task(_payload: dict[str, str]) -> str:
+    async def commit_order(_payload: dict[str, str]) -> str:
         raise AssertionError("删除路径不该建任务")
 
     async def find_task(customer_name: str) -> str | None:
@@ -38,7 +38,7 @@ async def main() -> None:
     deps = GraphDeps(
         lookup_customer=lookup_customer,
         retrieve_knowledge=retrieve_knowledge,
-        commit_task=commit_task,
+        commit_order=commit_order,
         find_task=find_task,
         delete_task=delete_task,
     )
