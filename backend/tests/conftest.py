@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from app.core.config import AppConfig, load_config
 from app.main import create_app
 from app.store.customer_store import CustomerStore
+from tests.support import error_probe
 
 PG_DSN = os.getenv("PG_TEST_DSN", "postgresql://postgres:postgres@localhost:5482/postgres")
 
@@ -102,7 +103,10 @@ def test_settings(store_dsn: str) -> AppConfig:
 
 @pytest.fixture
 def app(test_settings: AppConfig):
-    return create_app(test_settings)
+    app = create_app(test_settings)
+    # 错误探针只在测试里挂：生产代码不该为了「测异常」留四条没有业务含义的路径
+    app.include_router(error_probe.router, prefix="/v1")
+    return app
 
 
 @pytest.fixture

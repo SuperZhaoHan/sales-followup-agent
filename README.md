@@ -46,7 +46,7 @@
 | 多租户隔离 | **未实现**：`tenant_id` 由请求带入，进程层未校验 | — |
 | 真逐 token 流式 | **未实现**：按 SSE 帧下发，但模型输出整段到达 | — |
 
-测试：`380 passed / 1 skipped`（唯一跳过项是没装 `anthropic` 的适配器用例）。
+测试：`377 passed / 1 skipped`（唯一跳过项是没装 `anthropic` 的适配器用例）。
 测试需要 Postgres：默认连本地容器 `sales-pg`（`0.0.0.0:5482`），可用 `PG_TEST_DSN` 覆盖；连不上直接失败，不静默跳过。
 CI：lint / format / test（三个 Python 版本，每个 job 带一个 pgvector service）/ mypy / bandit / pip-audit / 密钥扫描。
 

@@ -24,8 +24,8 @@ def test_docs_and_metrics_are_disabled_in_test(client: TestClient) -> None:
     assert client.get("/metrics").status_code == 404
 
 
-def test_demo_error_route_exists_in_test(client: TestClient) -> None:
-    response = client.get("/v1/demo/business-error")
+def test_error_probe_route_exists_in_test(client: TestClient) -> None:
+    response = client.get("/v1/probe/business-error")
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "BIZ_2001"

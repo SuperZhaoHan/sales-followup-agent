@@ -8,7 +8,6 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
-from app.core.context import get_request_id
 from app.core.error_codes import ErrorCode
 from app.core.errors import AppError, InternalError, ValidationError
 
@@ -27,7 +26,8 @@ _HTTP_CODE_MAP: dict[int, ErrorCode] = {
 
 
 def _request_id(request: Request) -> str | None:
-    return getattr(request.state, "request_id", None) or get_request_id()
+    # 只认中间件写下的值：没有第二处写入方，就不留「另一条兜底」
+    return getattr(request.state, "request_id", None)
 
 
 def _envelope(error: AppError, request_id: str | None) -> dict[str, Any]:

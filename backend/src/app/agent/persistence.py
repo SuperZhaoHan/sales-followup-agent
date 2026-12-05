@@ -66,8 +66,6 @@ ORDER BY updated_at DESC
 LIMIT %(limit)s
 """
 
-_DELETE = "DELETE FROM {table} WHERE thread_id = %(thread_id)s"
-
 _COLUMNS = """
 SELECT column_name FROM information_schema.columns
 WHERE table_name = %(table)s ORDER BY ordinal_position
@@ -232,13 +230,6 @@ class ThreadIndex:
             await cur.execute(_COUNT_PREFIX.format(table=THREAD_TABLE), {"prefix": f"{prefix}%"})
             row = await cur.fetchone()
         return int(row[0]) if row else 0
-
-    async def forget(self, thread_id: str) -> None:
-        """测试与手动清理用：只删索引行，**不碰 checkpoint**。"""
-
-        async with self.conn.cursor() as cur:
-            await cur.execute(_DELETE.format(table=THREAD_TABLE), {"thread_id": thread_id})
-        await self.conn.commit()
 
 
 async def rebuild_threads(saver: BaseCheckpointSaver, index: ThreadIndex) -> int:

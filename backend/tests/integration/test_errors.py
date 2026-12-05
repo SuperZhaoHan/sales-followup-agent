@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 
 def test_business_error_envelope(client: TestClient) -> None:
-    response = client.get("/v1/demo/business-error")
+    response = client.get("/v1/probe/business-error")
 
     assert response.status_code == 422
     body = response.json()
@@ -16,26 +16,26 @@ def test_business_error_envelope(client: TestClient) -> None:
 
 
 def test_validation_error_envelope(client: TestClient) -> None:
-    response = client.get("/v1/demo/validation-error")
+    response = client.get("/v1/probe/validation-error")
 
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "VALIDATION_1001"
 
 
 def test_risk_error_envelope(client: TestClient) -> None:
-    response = client.get("/v1/demo/risk-error")
+    response = client.get("/v1/probe/risk-error")
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "RISK_4002"
 
 
 def test_internal_error_hides_details(client: TestClient) -> None:
-    response = client.get("/v1/demo/internal-error")
+    response = client.get("/v1/probe/internal-error")
 
     assert response.status_code == 500
     body = response.text
     assert '"code":"INFRA_5001"' in body
-    assert "intentional demo failure" not in body
+    assert "intentional probe failure" not in body
     assert "Traceback" not in body
 
 
@@ -57,7 +57,7 @@ def test_not_found(client: TestClient) -> None:
 
 def test_error_request_id_matches_header(client: TestClient) -> None:
     response = client.get(
-        "/v1/demo/business-error",
+        "/v1/probe/business-error",
         headers={"X-Request-ID": "error-request-id"},
     )
 
