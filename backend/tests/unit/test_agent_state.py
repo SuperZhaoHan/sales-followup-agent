@@ -60,6 +60,10 @@ def test_enum_values_are_stable_contract() -> None:
         ("张总名下有几张保单", Intent.ASK_CUSTOMER),
         ("犹豫期退保的条款怎么算？", Intent.ASK_KNOWLEDGE),
         ("在吗", Intent.CHITCHAT),
+        # 截图里那两句：新增保单要算写（哪怕是"不支持的那类写"），
+        # 撤待办的口语「撤了」也要算，不然会被模型接成"我建议你别撤"
+        ("给张总新增一张保单百万医疗险的", Intent.CREATE_ORDER),
+        ("把张伟的待办撤了", Intent.DELETE_TASK),
     ],
 )
 def test_classify_intent(text: str, expected: Intent) -> None:

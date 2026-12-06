@@ -24,6 +24,7 @@ INTENT_KEYWORDS: dict[Intent, tuple[str, ...]] = {
     # 「不用提醒我了」里含「提醒我」，所以删除类必须排在创建前面
     Intent.DELETE_TASK: (
         "删了",
+        "撤了",
         "删掉",
         "删除",
         "撤销",
@@ -45,6 +46,9 @@ INTENT_KEYWORDS: dict[Intent, tuple[str, ...]] = {
         "加保单",
         "建+保单",
         "加+保单",
+        "新增+保单",
+        "新投保",
+        "加保",
     ),
     # 「保单」「资产」不裸放：会把「保单现金价值怎么算」这种条款题抢成查客户。
     # 共现只管「谁、有几张、到没到期」。词表真源是 domain pack 的 intents.yaml，这份是兜底。

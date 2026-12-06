@@ -110,3 +110,32 @@ def test_stream_entry_also_routes_write_to_graph(client: TestClient) -> None:
     text = response.text
     assert "awaiting_confirm" in text, text
     assert "thread_id" in text
+
+
+def test_title_resolves_on_write_path(client: TestClient) -> None:
+    """写路径也认「张总」：确认框里带全名，人一眼能看出认错没有。"""
+
+    data = _ask(client, "给张总出一单续保")
+
+    assert data["status"] == "awaiting_confirm"
+    assert "张伟" in data["confirm_question"]
+
+
+def test_unknown_customer_asks_instead_of_422(client: TestClient) -> None:
+    """认不出人就直接问「哪位客户」，别把「该客户」送进出单逻辑换成 422。"""
+
+    data = _ask(client, "给刘总出一单续保")
+
+    assert data["status"] == "need_customer"
+    assert "张伟" in data["text"], "提示里要把库里的客户名报出来，不然用户还得再问一遍"
+    assert data["llm_called"] is False
+
+
+def test_new_policy_is_refused_not_hijacked_into_renewal(client: TestClient) -> None:
+    """「新增一张百万医疗」是新投保：拿旧单续会生成产品不对的单，比拒绝更糟。"""
+
+    data = _ask(client, "给张总新增一张保单百万医疗险的")
+
+    assert data["status"] == "unsupported"
+    assert "续保" in data["text"]
+    assert "健康告知" in data["text"]

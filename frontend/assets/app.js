@@ -313,6 +313,26 @@ async function sendStreaming(payload, message) {
       throw new ApiError(res.status, body);
     }
 
+    // 认不出客户、不支持新投保这两类不是流：后端整段回一个 JSON。
+    // 这里要按普通响应收，否则 SSE 解析器找不到 data: 行，气泡会空着。
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const body = await res.json();
+      const data = body?.data || {};
+      message.finish(data.text || "（没有内容）");
+      message.setMeta(
+        buildMetricList({
+          ttfb: null,
+          latencyMs: data.latency_ms ?? performance.now() - started,
+          usage: data.usage,
+          stopReason: data.stop_reason || "end_turn",
+          template: data.prompt_template,
+        }),
+      );
+      recordUsage(data.usage, data.latency_ms);
+      return data;
+    }
+
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";

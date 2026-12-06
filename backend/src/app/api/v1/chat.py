@@ -10,7 +10,7 @@ import structlog
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from app.agent.customer_match import extract_customer_name, resolve_customer
+from app.agent.customer_match import resolve_customer
 from app.agent.intent import classify_intent
 from app.agent.runtime import AgentRuntime, AskOutcome, StartOutcome, customer_text
 from app.agent.state import Intent
@@ -50,12 +50,56 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 # 有副作用的意图：不交给模型直答，转图（图里才有确认与写库）
 WRITE_INTENTS = (Intent.CREATE_ORDER, Intent.DELETE_TASK)
 
+# 「新增/新投保」这类说法不是续保，走进出单链路会生成一张产品不对的单
+NEW_POLICY_HINTS = ("新增", "新投保", "新买", "再买一份", "加保")
+
 
 def _resolve_template(payload: ChatRequest) -> PromptTemplate | None:
     """按请求里的 template_name 取四段式模板；未指定则不使用模板。"""
     if not payload.template_name:
         return None
     return get_template(payload.template_name, payload.template_version)
+
+
+def _new_policy_note(text: str) -> str | None:
+    """「新增一张保单」不是续保，不能拿旧单去续。
+
+    库里的出单只有一条路：从客户名下「待续保」的保单推产品、保费、新的到期日。
+    用户要新投保一款产品时，硬走进来会生成一张产品不对、保费不对的单——
+    比直接说「不支持」更糟。所以这里先拦下来，把边界讲清楚。
+    """
+
+    if any(hint in text for hint in NEW_POLICY_HINTS):
+        return (
+            "现在只支持续保出单：从客户名下「待续保」的保单推产品、保费和新的到期日。"
+            "新增投保要走核保，健康告知必须客户本人如实填写，这条链路还没接。"
+        )
+    return None
+
+
+def _need_customer_text(store: CustomerStore) -> str:
+    names = store.list_contact_names()[:6]
+    who = " / ".join(names) if names else "库里还没有客户"
+    return f"要给哪位客户办理？我这边只认库里已有的客户：{who}。"
+
+
+def _note_envelope(
+    text: str, settings: AppConfig, latency_ms: float, *, status: str
+) -> ChatEnvelope:
+    """不调模型、也不动库的一句话回复：用量全 0，免得账上凭空多一笔。"""
+
+    return ChatEnvelope(
+        data=ChatResponse(
+            text=text,
+            model=settings.llm.model,
+            provider="internal",
+            usage=UsageResponse(input_tokens=0, output_tokens=0, total_tokens=0, cost_usd=0.0),
+            stop_reason=status,
+            latency_ms=latency_ms,
+            llm_called=False,
+            status=status,
+        )
+    )
 
 
 def _usable_template(
@@ -243,7 +287,25 @@ async def chat(
         # ① 有副作用 → 转图。判据是「这一轮会不会改库」，不是「句子像不像提问」。
         # 判错的代价不对称：读判成写只是多问一句；写判成读就是"假成功"，库没动还告诉人做了。
         if intent in WRITE_INTENTS:
-            customer_name = extract_customer_name(question, store.list_contact_names())
+            if intent is Intent.CREATE_ORDER:
+                note = _new_policy_note(question)
+                if note:
+                    return _note_envelope(
+                        note,
+                        settings,
+                        round((time.perf_counter() - started) * 1000, 2),
+                        status="unsupported",
+                    )
+            # 写路径也认「张总」这种称呼：确认框里会带全名，人一眼能看出认错没有；
+            # 认不出来就直接问，别把「该客户」这种占位符送进出单逻辑换成 422。
+            customer_name = resolve_customer(question, store.list_contact_names())
+            if customer_name is None:
+                return _note_envelope(
+                    _need_customer_text(store),
+                    settings,
+                    round((time.perf_counter() - started) * 1000, 2),
+                    status="need_customer",
+                )
             thread_id = payload.thread_id or f"chat-{uuid4().hex}"
             outcome = await runtime.start(
                 thread_id, question, customer_name, _subject(payload, request)
@@ -318,7 +380,7 @@ async def chat(
     )
 
 
-@router.post("/stream")
+@router.post("/stream", response_model=None)
 async def chat_stream(
     payload: ChatRequest,
     request: Request,
@@ -328,7 +390,8 @@ async def chat_stream(
     store: CustomerStore = Depends(get_store),
     runtime: AgentRuntime = Depends(get_agent_runtime),
     input_gate: InputGate = Depends(get_input_gate),
-) -> StreamingResponse:
+) -> StreamingResponse | ChatEnvelope:
+    # 返回 JSON 的那几条（认不出客户 / 不支持新投保）不是流，直接整段回一句话
     # 流式入口同样先过闸：被拦时返回 403，不建立 SSE 连接
     question = _last_user_text(payload)
     await input_gate.check(question, _subject(payload, request))
@@ -337,8 +400,26 @@ async def chat_stream(
     # 写动作在流式入口也必须转图：否则前端默认勾着「流式」，
     # 演示时打个"建个提醒"会被模型口头答应，库一行不动（假成功）。
     # 流式这里只发一帧事件，不逐字吐：确认框是结构，不是文本。
-    if template is None and classify_intent(question, domain.intents) in WRITE_INTENTS:
-        customer_name = extract_customer_name(question, store.list_contact_names())
+    stream_intent = classify_intent(question, domain.intents)
+    if template is None and stream_intent in WRITE_INTENTS:
+        started = time.perf_counter()
+        if stream_intent is Intent.CREATE_ORDER:
+            note = _new_policy_note(question)
+            if note:
+                return _note_envelope(
+                    note,
+                    settings,
+                    round((time.perf_counter() - started) * 1000, 2),
+                    status="unsupported",
+                )
+        customer_name = resolve_customer(question, store.list_contact_names())
+        if customer_name is None:
+            return _note_envelope(
+                _need_customer_text(store),
+                settings,
+                round((time.perf_counter() - started) * 1000, 2),
+                status="need_customer",
+            )
         thread_id = payload.thread_id or f"chat-{uuid4().hex}"
         outcome = await runtime.start(
             thread_id, question, customer_name, _subject(payload, request)
