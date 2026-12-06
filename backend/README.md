@@ -182,7 +182,7 @@ export LLM_ANTHROPIC_API_KEY=sk-ant-...
 | 【约束】 | 它不能做什么 | 编造客户信息、乱承诺折扣、越权执行写操作，都在这段挡住 |
 | 【输出格式】 | 结果长什么样 | 下游要能解析，销售要能直接复制粘贴 |
 
-当前内置一版：`sales_followup/v1`（企微客户跟进：判断阶段 → 建议动作 → 可发送话术）。
+当前内置一版：`sales_followup/v1`（个险客户跟进：判断投保/续保阶段 → 建议动作 → 可发送话术）。
 
 代码里直接用：
 
@@ -191,8 +191,11 @@ from app.llm.prompts import get_template
 
 system = get_template("sales_followup").render(
     {
-        "profile": "客户张总，制造业，已试用 5 天",
-        "history": "上周问过价格，未报价",
+        "profile": (
+            "客户张伟｜顾问 王敏｜最近互动 2026-11-18\n"
+            "- 平安福终身重疾险｜待续保｜到期 2026-03-01｜年缴 12800 元"
+        ),
+        "history": "问过「保费能不能少一点」「健康告知要不要重新做」",
     }
 )
 ```
@@ -203,11 +206,15 @@ system = get_template("sales_followup").render(
 curl -s http://localhost:8000/v1/chat \
   -H 'Content-Type: application/json' \
   -d '{
-    "messages": [{"role": "user", "content": "下一步怎么跟？"}],
-    "template_name": "sales_followup",
-    "template_vars": {"profile": "客户张总，制造业，已试用 5 天", "history": "上周问过价格，未报价"}
+    "messages": [{"role": "user", "content": "张总说续保太贵了，我该怎么回"}],
+    "template_name": "sales_followup"
   }'
 ```
+
+`template_vars` 可以完全不传：后端会从问句里认出客户（全名，或姓唯一的「张总」「王姐」），
+然后去 `contacts` / `assets` / `tasks` 取档案，填进 `{profile}`；`{history}` 若没传，
+写的是「无互动记录文本，最近一次互动：日期」，不编造聊天内容。
+认不出人时才返回 `VALIDATION_1001`（缺变量）——不猜、不编一份假档案。
 
 响应里同时带回**耗时与费用**，以及这次用的是哪版模板：
 

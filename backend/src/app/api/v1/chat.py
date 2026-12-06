@@ -10,9 +10,9 @@ import structlog
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from app.agent.customer_match import extract_customer_name
+from app.agent.customer_match import extract_customer_name, resolve_customer
 from app.agent.intent import classify_intent
-from app.agent.runtime import AgentRuntime, AskOutcome, StartOutcome
+from app.agent.runtime import AgentRuntime, AskOutcome, StartOutcome, customer_text
 from app.agent.state import Intent
 from app.agent.transcript import record_turn
 from app.api.deps import (
@@ -62,8 +62,10 @@ def _build_request(
     payload: ChatRequest,
     settings: AppConfig,
     template: PromptTemplate | None = None,
+    variables: dict[str, str] | None = None,
 ) -> LLMRequest:
-    system = template.render(payload.template_vars) if template else None
+    chosen = variables if variables is not None else payload.template_vars
+    system = template.render(chosen) if template else None
     metadata = dict(payload.metadata)
     if template is not None:
         # 把模板身份写进 metadata：审计日志里能还原「这条回答是哪版提示词产出的」。
@@ -78,6 +80,34 @@ def _build_request(
         temperature=payload.temperature,
         metadata=metadata,
     )
+
+
+def _template_vars(payload: ChatRequest, question: str, store: CustomerStore) -> dict[str, str]:
+    """模板变量：传了就用传的；没传 profile 就按客户名去库里取。
+
+    为什么要有这一步：模板分支不进图，模型只看得到传进来的那两段文字。
+    如果「他有保单吗」靠人手填资料回答，那这个功能就没读库——
+    库里明明有保单，答出来却是「资料中没有保单信息」。
+
+    认不出人时原样返回，让模板继续抛「缺变量」——不猜、不编一份假档案。
+    """
+
+    variables = dict(payload.template_vars)
+    if variables.get("profile"):
+        return variables
+    name = resolve_customer(question, store.list_contact_names())
+    contact = store.find_contact(name) if name else None
+    if contact is None:
+        return variables
+    variables["profile"] = customer_text(
+        contact,
+        store.list_assets(contact.id),
+        store.list_tasks(contact.name),
+    )
+    # history 库里只有「最近互动时间」，没有互动内容：写清楚来源，别让模型以为看到了聊天记录
+    last = contact.last_interaction_at or "无"
+    variables.setdefault("history", f"无互动记录文本，最近一次互动：{last}")
+    return variables
 
 
 def _subject(payload: ChatRequest, request: Request) -> RiskSubject:
@@ -241,7 +271,7 @@ async def chat(
         return _answer_envelope(answered, settings, latency)
 
     response = await gateway.complete(
-        _build_request(payload, settings, template),
+        _build_request(payload, settings, template, _template_vars(payload, question, store)),
         _subject(payload, request),
     )
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -327,7 +357,9 @@ async def chat_stream(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    llm_request = _build_request(payload, settings, template)
+    llm_request = _build_request(
+        payload, settings, template, _template_vars(payload, question, store)
+    )
     subject = _subject(payload, request)
     template_fingerprint = template.fingerprint() if template else None
 

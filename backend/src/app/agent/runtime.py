@@ -320,7 +320,7 @@ class AgentRuntime:
             self._closer = None
 
 
-def _customer_text(contact: Any, assets: Any = (), tasks: Any = ()) -> str:
+def customer_text(contact: Any, assets: Any = (), tasks: Any = ()) -> str:
     """查档输出：联系人 + 待办 + 持有资产。
 
     三段都是销售打开客户先看的：今天要做什么（待办）、手上有什么（保单）、人是谁。
@@ -400,7 +400,7 @@ async def build_agent_runtime(
             return f"未查到客户：{name}"
         assets = await asyncio.to_thread(store.list_assets, contact.id)
         tasks = await asyncio.to_thread(store.list_tasks, contact.name)
-        return _customer_text(contact, assets, tasks)
+        return customer_text(contact, assets, tasks)
 
     async def retrieve_knowledge(query: str) -> str:
         hits = await asyncio.to_thread(retriever.search, query, top_k=3, min_score=min_score)

@@ -37,7 +37,7 @@
             <span>模板名</span>
             <select id="template-name">
               <option value="">不使用模板</option>
-              <option value="sales_followup" selected>sales_followup（企微客户跟进）</option>
+              <option value="sales_followup" selected>sales_followup（个险客户跟进）</option>
             </select>
           </label>
           <label class="field">
@@ -46,15 +46,16 @@
           </label>
           <label class="field">
             <span>profile（客户资料）</span>
-            <textarea id="var-profile" rows="3">客户张总，制造业，200 人规模，已试用 5 天，只看过产品手册</textarea>
+            <textarea id="var-profile" rows="3" placeholder="留空 = 按客户名去库里取（contacts / assets / tasks）"></textarea>
           </label>
           <label class="field">
             <span>history（最近互动）</span>
-            <textarea id="var-history" rows="2">上周问过价格未报价；昨天问了实施周期和上线风险</textarea>
+            <textarea id="var-history" rows="2" placeholder="留空 = 用库里的最近互动时间，不编聊天记录"></textarea>
           </label>
           <p class="hint">
-            模板里的占位符是 <code>{profile}</code> <code>{history}</code>。留空发送会由后端返回
-            <code>VALIDATION_1001</code>——这正是模板的「缺变量不渲染半成品」行为。
+            profile 留空时后端认人后去库里取：说「张伟」或「张总」都行（姓唯一才行）。
+            两段都留空且认不出人，才会返回 <code>VALIDATION_1001</code>——这是模板的
+            「缺变量不渲染半成品」行为。填了就只用手填的，不查库。
           </p>
         </section>
 
@@ -108,9 +109,10 @@
               首字延迟、总耗时、token 与费用。
             </p>
             <div class="chips">
-              <button class="chip">张总试用 5 天还没报价，下一步该推什么？</button>
-              <button class="chip">客户问能不能打 8 折，我该怎么回？</button>
-              <button class="chip">帮我判断李姐这条线索现在是哪个阶段</button>
+              <button class="chip">张伟的保单什么时候到期？</button>
+              <button class="chip">张总说续保太贵，我该怎么回？</button>
+              <button class="chip">给张伟出一单续保</button>
+              <button class="chip">重疾险的健康告知要不要重新做？</button>
             </div>
           </div>
         </div>
@@ -119,7 +121,7 @@
           <textarea
             id="input"
             rows="2"
-            placeholder="描述客户情况…  Enter 发送，Shift + Enter 换行"
+            placeholder="问客户、问条款，或说「给张伟出一单续保」…  Enter 发送，Shift + Enter 换行"
           ></textarea>
           <button class="primary" id="send">发送</button>
         </div>

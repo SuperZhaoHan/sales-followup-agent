@@ -12,7 +12,12 @@ from app.llm.prompts import (
     register,
 )
 
-VARS = {"profile": "客户张总，制造业，已试用 5 天", "history": "上周问过价格，未报价"}
+VARS = {
+    "profile": (
+        "客户张伟｜顾问 王敏｜最近互动 2026-11-18\n- 平安福终身重疾险｜待续保｜到期 2026-03-01"
+    ),
+    "history": "问过「保费能不能少一点」",
+}
 
 
 def _make(version: str, name: str = "latest_probe") -> PromptTemplate:
