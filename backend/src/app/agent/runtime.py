@@ -18,7 +18,7 @@ from psycopg import AsyncConnection
 from app.agent.budget import TaskBudget
 from app.agent.confirm import ConfirmOutcome, confirm_task
 from app.agent.context_budget import ContextBudget
-from app.agent.customer_match import extract_customer_name
+from app.agent.customer_match import resolve_customer
 from app.agent.graph import GraphDeps, build_graph, new_trace_id, thread_config
 from app.agent.knowledge_answer import answer_plain, answer_with_knowledge
 from app.agent.memory import (
@@ -172,9 +172,11 @@ class AgentRuntime:
         configurable["history"] = history
         configurable["memory"] = memory_text
         payload: dict[str, Any] = {"task": question}
-        # 读路径也要认人：「张伟的保单什么时候到期」不认人，就去不了查档节点
+        # 读路径也要认人：「张伟的保单什么时候到期」不认人，就去不了查档节点。
+        # 与写路径同一把尺子：全名优先，其次「姓 + 称谓」（姓必须唯一）——
+        # 「张总」读得到写不到，是不该存在的差异。
         names = await asyncio.to_thread(self.store.list_contact_names)
-        matched = extract_customer_name(question, names)
+        matched = resolve_customer(question, names)
         if matched:
             payload["customer_name"] = matched
         result = await self.graph.ainvoke(payload, config)
