@@ -54,6 +54,10 @@ def test_enum_values_are_stable_contract() -> None:
         ("给他建个续保保单，下周三", Intent.CREATE_ORDER),
         ("张伟的续保保单在哪", Intent.ASK_CUSTOMER),
         ("张总这张保单什么时候到期？", Intent.ASK_CUSTOMER),
+        # 条款题不能被「保单」二字抢成查客户
+        ("保单现金价值怎么算", Intent.ASK_KNOWLEDGE),
+        ("百万医疗险的保障范围", Intent.ASK_KNOWLEDGE),
+        ("张总名下有几张保单", Intent.ASK_CUSTOMER),
         ("犹豫期退保的条款怎么算？", Intent.ASK_KNOWLEDGE),
         ("在吗", Intent.CHITCHAT),
     ],

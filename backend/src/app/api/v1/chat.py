@@ -58,6 +58,31 @@ def _resolve_template(payload: ChatRequest) -> PromptTemplate | None:
     return get_template(payload.template_name, payload.template_version)
 
 
+def _usable_template(
+    payload: ChatRequest, question: str, domain: DomainPack, store: CustomerStore
+) -> tuple[PromptTemplate | None, dict[str, str] | None]:
+    """决定这一轮到底用不用模板，以及模板变量。
+
+    模板只服务一种活：拿客户档案出跟进建议。三种情况必须让它让路——
+    1. 写动作：模板分支不进图，会变成「模型口头答应、库一行没动」的假成功；
+    2. 条款题（保障范围、免赔额、能不能赔）：答案在条款库里，拿客户档案去答是答非所问；
+    3. 认不出客户：模板要 {profile}，硬套只会抛「缺变量」，用户看到的是 400。
+
+    让路 = 返回 None，调用方自然走 agent（读库 + 检索 + 能拒答）。
+    """
+
+    template = _resolve_template(payload)
+    if template is None:
+        return None, None
+    intent = classify_intent(question, domain.intents)
+    if intent in WRITE_INTENTS or intent is Intent.ASK_KNOWLEDGE:
+        return None, None
+    variables = _template_vars(payload, question, store)
+    if not variables.get("profile"):
+        return None, None
+    return template, variables
+
+
 def _build_request(
     payload: ChatRequest,
     settings: AppConfig,
@@ -206,11 +231,11 @@ async def chat(
     runtime: AgentRuntime = Depends(get_agent_runtime),
     input_gate: InputGate = Depends(get_input_gate),
 ) -> ChatEnvelope:
-    template = _resolve_template(payload)
     started = time.perf_counter()
     question = _last_user_text(payload)
     # 进图之前先过内容规则：注入/超长在这里就 403，不花一次检索、不落任何一行
     await input_gate.check(question, _subject(payload, request))
+    template, variables = _usable_template(payload, question, domain, store)
 
     if template is None:
         intent = classify_intent(question, domain.intents)
@@ -271,7 +296,7 @@ async def chat(
         return _answer_envelope(answered, settings, latency)
 
     response = await gateway.complete(
-        _build_request(payload, settings, template, _template_vars(payload, question, store)),
+        _build_request(payload, settings, template, variables),
         _subject(payload, request),
     )
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -304,10 +329,10 @@ async def chat_stream(
     runtime: AgentRuntime = Depends(get_agent_runtime),
     input_gate: InputGate = Depends(get_input_gate),
 ) -> StreamingResponse:
-    template = _resolve_template(payload)
     # 流式入口同样先过闸：被拦时返回 403，不建立 SSE 连接
     question = _last_user_text(payload)
     await input_gate.check(question, _subject(payload, request))
+    template, variables = _usable_template(payload, question, domain, store)
 
     # 写动作在流式入口也必须转图：否则前端默认勾着「流式」，
     # 演示时打个"建个提醒"会被模型口头答应，库一行不动（假成功）。
@@ -357,9 +382,7 @@ async def chat_stream(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    llm_request = _build_request(
-        payload, settings, template, _template_vars(payload, question, store)
-    )
+    llm_request = _build_request(payload, settings, template, variables)
     subject = _subject(payload, request)
     template_fingerprint = template.fingerprint() if template else None
 

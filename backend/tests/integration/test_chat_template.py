@@ -79,3 +79,47 @@ def test_stream_with_template_includes_latency(client: TestClient) -> None:
     assert response.status_code == 200
     assert '"latency_ms"' in body
     assert '"prompt_template"' in body
+
+
+def test_write_intent_wins_over_template(client: TestClient) -> None:
+    """选了模板也不能吞掉写动作：不然模型口头答应、库一行没动，就是假成功。"""
+
+    response = client.post(
+        "/v1/chat",
+        json={
+            "messages": [{"role": "user", "content": "给张伟出一单续保"}],
+            "template_name": "sales_followup",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["status"] == "awaiting_confirm"
+
+
+def test_knowledge_question_with_template_goes_to_retrieval(client: TestClient) -> None:
+    """条款题答案在条款库里，不该拿客户档案去套跟进模板，更不该缺变量 400。"""
+
+    response = client.post(
+        "/v1/chat",
+        json={
+            "messages": [{"role": "user", "content": "百万医疗险的保障范围"}],
+            "template_name": "sales_followup",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["data"]["prompt_template"] is None
+
+
+def test_template_without_resolvable_customer_falls_back(client: TestClient) -> None:
+    """认不出客户时退回 agent，而不是把「缺变量」当错误丢给坐席。"""
+
+    response = client.post(
+        "/v1/chat",
+        json={
+            "messages": [{"role": "user", "content": "今天先聊点什么"}],
+            "template_name": "sales_followup",
+        },
+    )
+
+    assert response.status_code == 200

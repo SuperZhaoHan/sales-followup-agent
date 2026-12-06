@@ -119,7 +119,9 @@ def test_pack_ships_intent_table() -> None:
 
     assert list(pack.intents) == ["delete_task", "create_order", "ask_customer", "ask_knowledge"]
     assert "出单" in pack.intents["create_order"]
-    assert "保单" in pack.intents["ask_customer"]
+    # 「保单」不裸放：裸着会把「保单现金价值怎么算」抢成查客户（已改成共现）
+    assert "保单+哪" in pack.intents["ask_customer"]
+    assert "保单" not in pack.intents["ask_customer"]
     assert "理赔" in pack.intents["ask_knowledge"]
 
 
