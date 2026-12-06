@@ -5,17 +5,22 @@
 
 技术栈：Python 3.12+ / FastAPI / Pydantic v2 / LangGraph / PostgreSQL 16（pgvector）/ SSE / nginx / Docker Compose / k8s / GitHub Actions。
 
-## 一条链，五个动作
+## 一条链，六个动作
 
 演示路径固定为一条会话、一条链路：
 
 ```
-「查一下张伟」        → 查客户资料（只读）
-「他有什么产品」      → 查持有资产（只读）
-「给他建个续保提醒」  → 生成待办（写，先暂停等确认）
-「确认执行」          → 落库 + 审计 + 留痕（写）
-「把这条删了」        → 逻辑删除（写，同样要确认）
+「查一下张伟」        → 查客户资料（只读 contacts）
+「他有什么产品」      → 查持有资产（只读 assets）
+「他手上还有什么待办」→ 查跟进任务（只读 tasks）
+「帮他出一单续保」    → 生成保单草稿（写，先暂停等确认）
+「确认执行」          → 落 assets 一行 + 审计 + 留痕（写）
+「把那条待办删了」    → 逻辑删除（写，同样要确认）
 ```
+
+写的是**保单**不是待办：出单参数（产品、保费、到期日）由 `propose_order` 从客户已有保单推——
+优先「待续保」、其次到期最早，产品保费沿用、到期日 +1 年——不让模型现编，同一句话说两次要算出同一张单。
+出单返回 `order_id`（`po-`），撤销待办返回 `task_id`（`tk-`）。
 
 读请求直接返回；写请求停下来等人点，确认后继续跑同一个图。
 对外四个接口：`POST /v1/chat` 起一轮、`POST /v1/chat/stream` 流式起一轮、`POST /v1/tasks/confirm` 接着跑完挂起的那一步、`GET /v1/tasks/pending`（含 `/{thread_id}` 单条）在进程重启后把「还没点的确认」重新列出来。
@@ -26,6 +31,7 @@
 |---|---|---|
 | 一条链路两条分支：读走 `判意图 → 查档案 → 检索 → 答`，写再走 `出草稿 → 暂停 → 确认后落库`，共用一张图 | 已实现 | `benchmarks/2026-11-29-single-loop/` |
 | 写动作暂停 + 确认回调 + TTL + 幂等重放 | 已实现 | `benchmarks/2026-11-28-confirm-*` |
+| 出单落 `assets`：参数从已有保单推、`dedupe_key` 幂等、重放三次同号只多一张 | 已实现 | `tests/unit/test_create_order.py`、`tests/integration/test_chat_write.py` |
 | RAG：30 条知识、双后端（hash-256 / bge-m3 1024 维）、无召回不调模型、引用编号校验 | 已实现 | hit@3 17/17、拒答 7/7、`benchmarks/2026-11-26-bge-m3/` |
 | 对话流水 `messages`：原文 + 证据（模型/token/费用/召回 id/引用率），读写共用 `thread_id` | 已实现 | `benchmarks/2026-11-29-messages/` |
 | 会话记忆：按水位线把早期对话压成结构化槽位（客户/保单/预算/异议/决定/下一步），原文只追加不删，压不坏就退回规则抽取 | 已实现 | 60 轮 8.48:1、会话事实 7/7、追问 5/5；`benchmarks/2026-11-29-memory/` |
@@ -36,7 +42,7 @@
 | 操作审计 `actions`：一次写操作一行，幂等键 + 部分唯一索引 | 已实现 | `benchmarks/2026-11-28-idempotent-replay/` |
 | 状态持久化：`AsyncPostgresSaver` 默认（`checkpoint_dsn` 留空即跟随业务库），`:memory:` 需显式指定 | 已实现 | `benchmarks/2026-11-28-checkpointer/` |
 | 重启恢复：挂起线程写进 `agent_threads` 索引，换一个进程仍能列出、取出文案、接着确认 | 已实现 | `tests/integration/test_recovery.py`（两个 `create_app` 实例） |
-| 一条轨迹两种视角：`runs` 表按 `trace_id` 串起一次请求的每个节点，落库节点另带 `task_id`，一个待办的建与撤可串 | 已实现 | `tests/integration/test_runs.py` |
+| 一条轨迹两种视角：`runs` 表按 `trace_id` 串起一次请求的每个节点，落库节点另带 `task_id`，出单（`po-`）与撤待办（`tk-`）各能按号串起来 | 已实现 | `tests/integration/test_runs.py` |
 | 业务库只有 Postgres：单一 store 实现，测试按「每用例一个临时 schema」隔离 | 已实现 | `tests/integration/test_store_contract.py` |
 | 评测：39 条金标（读 17 / 写 7 / 拒答 7 / 注入 8），一条命令出成功率、平均步数、单位成功成本、P95 延迟 | 已实现 | 31 条版基线 28/31 = 90.3%，3.74 步，$0.000094/次成功，P95 1890.9 ms；`benchmarks/2026-11-29-eval/` |
 | 入口闸：注入 / 超长 / 黑名单词在**进图之前**拦，命中 403 `RISK_4004` 且三张表零新增 | 已实现 | `tests/unit/test_input_gate.py`、`tests/integration/test_input_guard.py` |
@@ -58,7 +64,7 @@ POST /v1/chat
  ├─ 风控链          限流 → 配额 → 预算 → 注入检测 → 模型白名单（fail_closed）
  ├─ 意图判定        classify_intent（规则），判「会不会改库」而不是「像不像提问」
  ├─ 读路径          查档案 → 检索 → 答：召回为空直接拒答，不花模型钱；引用编号校验后剥掉编造的
- ├─ 写路径          查档案 → 检索 → 出草稿 → 暂停：落待确认动作，返回 thread_id + confirm_question
+ ├─ 写路径          查档案 → 检索 → 出草稿（出单参数从已有保单推）→ 暂停：返回 thread_id + confirm_question
  ├─ 确认回调        /v1/tasks/confirm：验权限 → 验 TTL → 幂等键去重 → 执行 → 审计
  └─ 留痕            messages（一条消息一行）+ actions（一次操作一行）+ structlog（一次请求一行）
 ```
@@ -130,7 +136,7 @@ cd backend && .venv/bin/python -m pytest -q       # 每个用例自动建/删一
 - 业务库只有 Postgres 一种后端：代价是「克隆下来先得起一个库」（`docker run` 一行），换来的是
   `seq` 靠唯一索引冲突重试、行级权限、备份/PITR 都变成库的事，不用再维护两套占位符与两套 DDL；
 - 业务库、向量库、checkpoint 现在**共用一个实例**（不同表），彼此仍不共享事务：确认写业务表与写
-  checkpoint 是两次提交，中间失败会留下「任务写了、checkpoint 没更新」这种半格状态，靠幂等键重放收口；
+  checkpoint 是两次提交，中间失败会留下「保单写了、checkpoint 没更新」这种半格状态，靠幂等键重放收口；
 - `agent_threads` 是派生索引，不是状态：索引坏了 `scripts/rebuild_threads.py` 能从 checkpoint 重建；
   索引过期只让列表页不显示，不影响 `confirm`（TTL 判的是 checkpoint 里的暂停时间）；
 - `GET /v1/tasks/pending` 只列 `awaiting_confirm`，且默认上限 20 条；没在等人的线程单条查询返回 404 `NO_PENDING`；
@@ -138,6 +144,8 @@ cd backend && .venv/bin/python -m pytest -q       # 每个用例自动建/删一
 - `messages` 原文保留 90 天的策略已定口径，**清理任务未实现**；
 - 轨迹的节点顺序靠进程内 `seq`；改一行代码不改契约，但多副本部署下**不能**用它排跨进程的先后，
   真要多机串行得换统一序列或按 `created_at + 插入序` 在库侧定序；
+- 出单只覆盖「续保」这一种：客户名下没有可续保保单时直接 422 `NO_ASSET_TO_RENEW`，不会凭空造一张；到期日固定 +1 年（2/29 退 365 天），没有退单、批改、一单多保单；
+- 写动作落的是 `assets`（保单表），没有单独的 `orders` 表：交易态与资产态挤在同一个 `status` 列，将来接保司核心或支持退单要拆表，理由与翻案条件见决策记录 D-10；
 - 恢复会重跑被 `interrupt` 打断的那个节点，所以确认轨迹的第一行是 `await_confirm` 的第二次执行；
   这是真实执行次数，不是重复记账；
 - 拒答闸只装在**知识检索**路径上：业务外的问题若被判成闲聊，会走直答、不带引用（评测里 3/7 就是这么漏的），
